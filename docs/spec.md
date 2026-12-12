@@ -44,7 +44,7 @@ live in `.env.example`.
 | # | Rule |
 |---|---|
 | M1 | **Two tiers.** Read first with `WBCAL_MODEL_FAST` (`claude-haiku-5-5`). |
-| M2 | **Escalate** to `WBCAL_MODEL_STRONG` (`claude-opus-5-5`) if any of: the date-alignment check fails; more than `WBCAL_ESCALATE_UNCERTAIN_RATIO` (0.2) of items are `[?]` or `[!]`; or the resulting plan trips the mass-delete guard (S5). The strong model's reading is then used in full. |
+| M2 | **Escalate** to `WBCAL_MODEL_STRONG` (`claude-opus-5-5`) if any of: the date-alignment check fails; more than `WBCAL_ESCALATE_UNCERTAIN_RATIO` (0.2) of items are `[?]` or `[!]`; or the resulting plan trips the mass-delete guard (S5). The strong model's reading is then used in full. This is the default `WBCAL_ESCALATION_STRATEGY=model`; the opt-in `effort` and `region` strategies, kept for evals, are in [escalation.md](escalation.md). |
 | M3 | Escalations are logged and counted in the eval report, so the threshold is tuned with data. |
 
 ## Operations

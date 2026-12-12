@@ -1,0 +1,74 @@
+# Escalation strategies
+
+When the fast tier's reading looks shaky, the extractor escalates (spec M2): the date check
+failed after its one retry, more than `WBCAL_ESCALATE_UNCERTAIN_RATIO` (default 20%) of the
+events are tagged `[?]` or `[!]`, or the plan would trip the mass-delete guard. *When* to escalate
+is the same for every strategy. *What the escalation does* is the strategy, set with
+`WBCAL_ESCALATION_STRATEGY`. See [ADR 0011](adr/0011-escalation-strategies.md) for why.
+
+| Strategy | Setting | What happens | Tier recorded |
+|---|---|---|---|
+| Model (default) | `model` | The strong model (`WBCAL_MODEL_STRONG`, Opus 5.5) re-reads the whole board. Its reading replaces the fast one in full. | `strong` |
+| Effort | `effort` | The fast model re-reads the whole board at `WBCAL_EFFORT_ESCALATED` (default `high`, fast tier reads at `medium`). Its reading replaces the fast one in full. | `boosted` |
+| Region | `region` | The strong model re-reads only the cells that hold tagged items, given the fast reading's checked grid. Code swaps the fast reading's items in those cells for the re-read ones and keeps the rest. | `region` |
+
+`model` is the original behaviour and stays the default, so nothing changes until you opt in.
+
+## Region escalation in detail
+
+1. **Cells.** Every cell occupied by a `[?]` or `[!]` item (its anchors, or the cells of its dates
+   when the model gave none).
+2. **Request.** The strong model gets the same board photo, an enlarged crop around those cells,
+   the fast reading's layout and cell dates as JSON, and the list of cells. Its system prompt is
+   the versioned [`region_v1`](../src/wbcal/prompts/region_v1.md); its answer is a
+   `RegionReading` (events only) through structured outputs, parsed after the `stop_reason`
+   check like every other read.
+3. **Crop.** The box around the cells plus one cell of margin, estimated from an even grid over
+   the board image, enlarged up to 3x. It is approximate (labels and margins shift real grids),
+   so the prompt says to place items using the full photo. No crop is sent when the box would
+   cover more than half the board.
+4. **Merge.** Items in the fast reading that touch any of those cells are dropped, clear ones
+   included, and the re-read items that touch them are added. Re-read items outside the cells
+   are ignored. Layout and anchors stay the fast reading's, so the date check result is
+   unchanged.
+
+Region escalation trusts the fast reading's grid. It falls back to a whole-board `model`
+re-read, and says so in the escalation reasons, when:
+
+- the date check failed (the grid itself is in doubt);
+- nothing is tagged (only a guard check asked for the escalation);
+- the caller's guard check asked for it (a held mass delete is about items that went missing,
+  which a re-read of tagged cells cannot settle).
+
+## The guard escalation
+
+When the pipeline's plan trips the mass-delete guard (spec S5), it asks the extractor for a
+strong re-read (`escalate()`). That is always a whole-board `model` re-read, whatever the
+strategy, and it now also happens after an `effort` or `region` escalation, since neither was a
+whole-board strong read.
+
+## Comparing them
+
+`wbcal eval` has a mode per strategy, so one run compares them on the same boards:
+
+```bash
+uv run wbcal eval --mode fast --mode tiered-model --mode tiered-effort --mode tiered-region \
+    --record --report-dir docs/evals
+```
+
+- `tiered` uses `WBCAL_ESCALATION_STRATEGY`; `tiered-model`, `tiered-effort` and
+  `tiered-region` force one strategy. They are not in the default modes, so CI's replay of the
+  committed recordings is unchanged.
+- Every tiered mode makes the same first read, so it is recorded once and replayed for the
+  others. A comparison only pays for the escalations: about 4 of 51 boards at the default 20%
+  threshold. `tiered-model` reuses the existing recordings and costs nothing.
+- To see each strategy on more boards, lower the threshold for the run, for example
+  `WBCAL_ESCALATE_UNCERTAIN_RATIO=0` escalates every board with at least one tagged item.
+- The report's **Escalation strategies** table scores only the boards that escalated, before
+  (fast reading) and after (escalated reading): F1, boards better / same / worse, and the extra
+  cost per escalation. The summary table gives each mode's overall F1, cost per board and
+  escalation rate.
+
+From the GitHub Actions tab, the `eval-live` workflow takes the same modes, for example
+`fast tiered-model tiered-effort tiered-region`, and its `reuse_run` input replays an earlier
+run's recordings so only the new escalations are paid for.

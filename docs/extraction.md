@@ -35,7 +35,7 @@ flowchart TD
     J --> K
     K --> L[Title rendering<br/>unreadable: '[!] Unreadable Event'<br/>uncertain: '[?] title'<br/>crossed out and holiday labels: dropped]
     L --> Q{Escalate? fast tier only<br/>alignment failed, over 20% tagged,<br/>or plan trips mass-delete guard}
-    Q -- yes --> E2[Re-read with strong tier: Opus 5.5<br/>its reading replaces the fast one] --> F
+    Q -- yes --> E2[Re-read with strong tier: Opus 5.5<br/>its reading replaces the fast one<br/>other strategies: escalation.md] --> F
     Q -- no --> M[WhiteboardReading ready for the diff engine]
     R --> M
 ```
@@ -142,9 +142,10 @@ class Legibility(StrEnum):
     UNREADABLE = "unreadable"
 
 
-class CellRef(BaseModel):             # rows and columns are 1-based from the top left
+class CellRef(BaseModel):  # rows and columns are 1-based from the top left
     row: int
     column: int
+
 
 class GridLayout(BaseModel):
     description: str  # "Sunday-first monthly grid, Nov-Dec, rolling into Jan"

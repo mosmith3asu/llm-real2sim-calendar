@@ -21,6 +21,8 @@ uv run wbcal eval --require-all                    # as CI does: fail if any boa
 uv run wbcal eval --record --batch --report-dir docs/evals   # record what is missing (costs money)
 uv run wbcal eval --mode fast --limit 5            # a quick look
 uv run wbcal eval --record --repeat 2 --mode fast  # read-to-read agreement
+uv run wbcal eval --record --mode tiered-model --mode tiered-effort --mode tiered-region
+                                                   # compare escalation strategies (escalation.md)
 ```
 
 Recordings live in `tests/data/recorded/<prompt version>/`, one JSON file per request. Any change

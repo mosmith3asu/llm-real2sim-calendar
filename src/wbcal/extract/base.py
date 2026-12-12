@@ -14,24 +14,50 @@ from typing import Protocol, runtime_checkable
 
 from wbcal.alignment import AlignmentReport
 from wbcal.budget import TokenUsage
+from wbcal.config import EscalationStrategy
 from wbcal.contract import WhiteboardReading
 from wbcal.extract.image import BoardImage
 from wbcal.rules import RenderedReading
 
 
 class Tier(StrEnum):
-    """Model tiers (spec M1-M2)."""
+    """Which read produced a reading (spec M1-M2, docs/escalation.md)."""
 
     FAST = "fast"
     STRONG = "strong"
+    BOOSTED = "boosted"
+    """The fast model again, at the escalation effort (strategy ``effort``)."""
+    REGION = "region"
+    """The fast reading with its tagged cells re-read by the strong model (strategy ``region``)."""
 
 
 class TierMode(StrEnum):
-    """Which tiers a read may use. The live loop always uses ``TIERED``; evals compare all three."""
+    """Which tiers a read may use.
+
+    The live loop uses ``TIERED``, which escalates with ``WBCAL_ESCALATION_STRATEGY``. The
+    ``tiered-*`` modes force one strategy, so ``wbcal eval`` can compare them side by side.
+    """
 
     TIERED = "tiered"
     FAST_ONLY = "fast"
     STRONG_ONLY = "strong"
+    TIERED_EFFORT = "tiered-effort"
+    TIERED_REGION = "tiered-region"
+    TIERED_MODEL = "tiered-model"
+
+    @property
+    def is_tiered(self) -> bool:
+        """True for every mode that may escalate."""
+        return self not in (TierMode.FAST_ONLY, TierMode.STRONG_ONLY)
+
+    def strategy(self, configured: EscalationStrategy) -> EscalationStrategy:
+        """The escalation strategy this mode uses; ``TIERED`` uses the configured one."""
+        forced = {
+            TierMode.TIERED_MODEL: EscalationStrategy.MODEL,
+            TierMode.TIERED_EFFORT: EscalationStrategy.EFFORT,
+            TierMode.TIERED_REGION: EscalationStrategy.REGION,
+        }
+        return forced.get(self, configured)
 
 
 @dataclass(frozen=True)
@@ -66,6 +92,8 @@ class Extraction:
     image_sha256: str
     attempts: tuple[Attempt, ...] = ()
     escalation_reasons: tuple[str, ...] = ()
+    escalation_strategy: EscalationStrategy | None = None
+    """How the escalation was done, when there was one (docs/escalation.md)."""
     from_cache: bool = False
     fast_rendered: RenderedReading | None = field(default=None, compare=False)
     """The fast tier's reading when it was replaced by an escalation (for evals)."""

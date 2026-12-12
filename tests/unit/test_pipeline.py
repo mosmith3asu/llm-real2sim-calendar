@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,7 @@ from tests.extract_helpers import (
 )
 from wbcal.budget import BudgetLedger, Limits
 from wbcal.calendar import CalendarEvent, EventFields, InMemoryCalendarBackend
+from wbcal.config import EscalationStrategy
 from wbcal.contract import WhiteboardReading
 from wbcal.extract import ClaudeExtractor
 from wbcal.extract.fakes import GroundTruthExtractor, ScriptedTransport, fake_message
@@ -120,6 +122,28 @@ def test_guard_trip_escalates_and_the_strong_reading_wins() -> None:
     assert result.outcome is Outcome.NO_CHANGE
     assert result.escalation_reasons == (GUARD_ESCALATION_REASON,)
     assert (result.tier, result.calls) == ("strong", 2)
+
+
+def test_guard_trip_after_an_effort_escalation_still_gets_a_strong_read() -> None:
+    """A boosted (fast model, higher effort) reading was never a whole-board strong read."""
+
+    def respond(request: ClaudeRequest) -> object:
+        if request.model == STRONG:
+            return fake_message(good_reading(), model=STRONG)
+        if request.effort == "high":
+            return fake_message(empty(good_reading()))
+        return fake_message(mostly_uncertain(good_reading()))
+
+    config = replace(CONFIG, escalation=EscalationStrategy.EFFORT)
+    calendar = InMemoryCalendarBackend()
+    p = pipeline(claude(good_reading()), calendar, confirm_deletes_above=2)
+    p.read(tiny_image(1), TODAY)
+    p.extractor = ClaudeExtractor(ScriptedTransport(respond), config, RULES, clock=lambda: NOW)  # type: ignore[arg-type]
+    result = p.read(tiny_image(2), TODAY)
+    assert result.outcome is Outcome.NO_CHANGE
+    assert result.escalation_reasons[-1] == GUARD_ESCALATION_REASON
+    assert (result.tier, result.calls) == ("strong", 3)
+    assert len(calendar.events) == 5
 
 
 def test_held_plan_without_an_escalating_extractor() -> None:

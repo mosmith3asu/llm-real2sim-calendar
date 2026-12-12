@@ -182,3 +182,24 @@ class WhiteboardReading(_Model):
         default_factory=list,
         description="Doodles, decorations and stray marks that are not events.",
     )
+
+
+class RegionReading(_Model):
+    """A re-read of a few cells of a board whose grid was already read and checked.
+
+    Used only by region escalation (``WBCAL_ESCALATION_STRATEGY=region``): the strong model
+    reports the events in the listed cells, and code puts them in place of the fast reading's
+    events there. The result is still a :class:`WhiteboardReading`, so nothing downstream
+    changes and ``WhiteboardReading``'s schema (and ``SCHEMA_VERSION``) is untouched.
+    """
+
+    events: list[BoardEvent] = Field(
+        description=(
+            "Every item that touches at least one of the listed cells, one per marker colour. "
+            "Use the dates of the checked grid you were given."
+        )
+    )
+    non_event_marks: list[str] = Field(
+        default_factory=list,
+        description="Doodles, decorations and stray marks in the listed cells.",
+    )

@@ -29,6 +29,21 @@ class Sensitivity(StrEnum):
     HIGH = "high"
 
 
+class EscalationStrategy(StrEnum):
+    """What the two-tier extractor does when a fast reading needs escalating (spec M2).
+
+    - ``model``: re-read the whole board with the strong model (the original behaviour).
+    - ``effort``: re-read the whole board with the fast model at ``WBCAL_EFFORT_ESCALATED``.
+    - ``region``: the strong model re-reads only the cells holding tagged items, given the
+      fast reading's checked grid; the rest of the fast reading is kept. Falls back to
+      ``model`` when the grid itself is in doubt (alignment failed) or a guard asked for it.
+    """
+
+    MODEL = "model"
+    EFFORT = "effort"
+    REGION = "region"
+
+
 class FrameSourceKind(StrEnum):
     PICAMERA = "picamera"
     WEBCAM = "webcam"
@@ -70,6 +85,11 @@ class Settings(BaseSettings):
     model_strong: str = Field(default="claude-opus-5-5", min_length=1)
     effort_strong: Effort = "high"
     escalate_uncertain_ratio: float = Field(default=0.2, ge=0.0, le=1.0)
+    escalation_strategy: EscalationStrategy = EscalationStrategy.MODEL
+    effort_escalated: Effort = Field(
+        default="high",
+        description="Effort for the fast model's re-read when WBCAL_ESCALATION_STRATEGY=effort.",
+    )
     monthly_budget_usd: float = Field(default=10.0, ge=0.0)
 
     # ---------- Google Calendar ----------

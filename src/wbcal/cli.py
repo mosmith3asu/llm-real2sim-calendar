@@ -363,7 +363,14 @@ def _load_image_filters(path: Path) -> ImageFilters:
 @app.command()
 def extract(
     photo: Annotated[Path, typer.Argument(help="A board photo.", exists=True, dir_okay=False)],
-    mode: Annotated[str, typer.Option("--mode", help="tiered, fast or strong.")] = "tiered",
+    mode: Annotated[
+        str,
+        typer.Option(
+            "--mode",
+            help="tiered (WBCAL_ESCALATION_STRATEGY), fast, strong, tiered-model, "
+            "tiered-effort or tiered-region.",
+        ),
+    ] = "tiered",
     today: Annotated[
         str | None, typer.Option("--today", help="Date to read the board as of (YYYY-MM-DD).")
     ] = None,
@@ -510,7 +517,11 @@ def eval_(
     ] = None,
     mode: Annotated[
         list[str] | None,
-        typer.Option("--mode", help="fast, strong or tiered (repeatable). Default: all three."),
+        typer.Option(
+            "--mode",
+            help="fast, strong, tiered, or a forced escalation strategy: tiered-model, "
+            "tiered-effort, tiered-region (repeatable). Default: fast, strong and tiered.",
+        ),
     ] = None,
     fixtures: Annotated[
         Path, typer.Option("--fixtures", help="Recorded responses folder.")
@@ -569,7 +580,7 @@ def eval_(
     from wbcal.budget import BudgetLedger, Limits
     from wbcal.evals.cases import load_cases
     from wbcal.evals.report import render_report, write_report
-    from wbcal.evals.runner import default_strong_subset, run_eval
+    from wbcal.evals.runner import DEFAULT_MODES, default_strong_subset, run_eval
     from wbcal.extract import ExtractorConfig, TierMode
     from wbcal.extract.transport import (
         FixtureStore,
@@ -585,7 +596,7 @@ def eval_(
     if (batch or rerecord) and not record:
         typer.echo("error: --batch and --rerecord need --record", err=True)
         raise typer.Exit(code=2)
-    modes = [TierMode(m) for m in (mode or [m.value for m in TierMode])]
+    modes = [TierMode(m) for m in mode] if mode else list(DEFAULT_MODES)
     settings = load_settings(env_file)
     client: Anthropic | None = None
     if record:
@@ -666,7 +677,7 @@ def _record_first_reads(
 
     strong_cases = default_strong_subset(cases, strong_every)
     tiers = set()
-    if TierMode.FAST_ONLY in modes or TierMode.TIERED in modes:
+    if any(m is TierMode.FAST_ONLY or m.is_tiered for m in modes):
         tiers.add(Tier.FAST)
     if TierMode.STRONG_ONLY in modes:
         tiers.add(Tier.STRONG)

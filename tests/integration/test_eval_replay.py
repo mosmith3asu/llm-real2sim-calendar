@@ -24,7 +24,7 @@ from wbcal.config import Settings
 from wbcal.contract import WhiteboardReading
 from wbcal.evals.batch import record_batch
 from wbcal.evals.cases import EvalCase, load_cases
-from wbcal.evals.runner import run_eval
+from wbcal.evals.runner import DEFAULT_MODES, run_eval
 from wbcal.extract import ExtractorConfig, TierMode
 from wbcal.extract.fakes import ScriptedTransport, fake_message
 from wbcal.extract.image import prepare_image
@@ -72,7 +72,7 @@ def recorded(tmp_path: Path) -> Iterator[tuple[Path, list[EvalCase]]]:
     config = ExtractorConfig.from_settings(settings)
     store = FixtureStore(fixtures / config.prompt_version)
     live = ScriptedTransport(_responder(_truths(cases)))
-    run_eval(cases, list(TierMode), RecordingTransport(live, store), config, rules)
+    run_eval(cases, DEFAULT_MODES, RecordingTransport(live, store), config, rules)
     # Fast + strong first reads for 5 boards, plus the shaky board's retry: tiered reuses them.
     assert len(live.requests) == 11
     yield fixtures, cases
@@ -195,3 +195,46 @@ def test_details_trace_each_mismatch(recorded: tuple[Path, list[EvalCase]]) -> N
     assert "over-tagged" in result.output
     assert "its date failed the alignment check" in result.output
     assert "confidence" in result.output
+
+
+def test_eval_compares_escalation_strategies_on_the_boards_that_escalate(tmp_path: Path) -> None:
+    """The ``tiered-*`` modes share the fast read and differ only in what the escalation does."""
+    from wbcal.contract import Legibility, RegionReading
+    from wbcal.evals.report import render_report
+    from wbcal.evals.runner import STRATEGY_MODES
+    from wbcal.extract.region import cells_of
+
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+    rules = RuleConfig.from_settings(settings)
+    config = ExtractorConfig.from_settings(settings)
+    cases = load_cases(DATASETS, rules)[1:4]
+    truths = _truths(cases)
+    shaky = cases[0].name
+
+    def respond(request: ClaudeRequest) -> Message:
+        name, truth = truths[request.image.sha256]
+        if request.region is not None:
+            target = {(c.row, c.column) for c in request.region.cells}
+            events = [e for e in truth.events if cells_of(e, truth) & target]
+            return fake_message(RegionReading(events=events).model_dump_json(), model=request.model)
+        if name == shaky and request.model == config.fast.model and request.effort == "medium":
+            events = [
+                e.model_copy(update={"legibility": Legibility.UNCERTAIN}) for e in truth.events
+            ]
+            truth = truth.model_copy(update={"events": events})
+        return fake_message(truth, model=request.model)
+
+    live = ScriptedTransport(respond)
+    store = FixtureStore(tmp_path / config.prompt_version)
+    modes = [TierMode.FAST_ONLY, *STRATEGY_MODES]
+    run = run_eval(cases, modes, RecordingTransport(live, store), config, rules)
+    # Three fast reads, shared by every mode, then one escalation per strategy for the shaky
+    # board only: comparing strategies costs only the escalations.
+    assert len(live.requests) == 3 + 3
+    assert sum(r.region is not None for r in live.requests) == 1
+    text = render_report(run)
+    assert "## Escalation strategies" in text
+    assert "| Two-tier, model escalation | 1 (strong 1) |" in text
+    assert "| Two-tier, effort escalation | 1 (boosted 1) |" in text
+    assert "| Two-tier, region escalation | 1 (region 1) |" in text
+    assert f"- Two-tier, region escalation, `{shaky}`:" in text

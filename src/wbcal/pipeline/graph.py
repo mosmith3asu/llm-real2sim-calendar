@@ -262,7 +262,8 @@ class Pipeline:
             plan is not None
             and plan["suspicious"]
             and not state.get("guard_escalated")
-            and state.get("tier") == Tier.FAST.value
+            # Fast, boosted (effort) and region readings were never a whole-board strong read.
+            and state.get("tier") != Tier.STRONG.value
             and isinstance(self.extractor, EscalatingExtractor)
         ):
             return "escalate"

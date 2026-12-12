@@ -37,12 +37,13 @@ def side_by_side(
     fast_cost: float = 0.0,
     strong_cost: float = 0.0,
     reasons: Sequence[str] = (),
+    strong_label: str = "STRONG",
 ) -> str:
     """Two readings in columns, aligned by date; ``*`` marks rows that differ."""
     left = _lines(fast) if fast is not None else {}
     right = _lines(strong) if strong is not None else {}
     out = [
-        f"{'FAST (' + f'${fast_cost:.4f})':<{_WIDTH}}   STRONG (${strong_cost:.4f})",
+        f"{'FAST (' + f'${fast_cost:.4f})':<{_WIDTH}}   {strong_label} (${strong_cost:.4f})",
         f"{'-' * _WIDTH}   {'-' * _WIDTH}",
     ]
     for day in sorted(set(left) | set(right)):
@@ -77,11 +78,12 @@ def format_tiers(extraction: Extraction) -> str:
     fast = extraction.fast_rendered
     if fast is None and extraction.tier is Tier.FAST:
         fast = extraction.rendered
-    strong = extraction.rendered if extraction.tier is Tier.STRONG else None
+    strong = extraction.rendered if extraction.tier is not Tier.FAST else None
     return side_by_side(
         fast,
         strong,
         fast_cost=sum(a.cost_usd for a in extraction.attempts if a.tier is Tier.FAST),
-        strong_cost=sum(a.cost_usd for a in extraction.attempts if a.tier is Tier.STRONG),
+        strong_cost=sum(a.cost_usd for a in extraction.attempts if a.tier is not Tier.FAST),
         reasons=extraction.escalation_reasons,
+        strong_label=extraction.tier.value.upper(),
     )

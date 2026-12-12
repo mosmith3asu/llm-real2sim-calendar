@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       modes:
-        description: "Modes to run (space separated: fast strong tiered)"
+        description: "Modes to run (space separated: fast strong tiered tiered-model tiered-effort tiered-region)"
         default: "fast strong tiered"
         required: true
       max_cost:

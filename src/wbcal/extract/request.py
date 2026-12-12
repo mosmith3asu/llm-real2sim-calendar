@@ -23,7 +23,7 @@ from anthropic.lib._parse._transform import transformed_json_schema
 from pydantic import TypeAdapter
 
 from wbcal.config import Effort
-from wbcal.contract import SCHEMA_VERSION, WhiteboardReading
+from wbcal.contract import SCHEMA_VERSION, RegionReading, WhiteboardReading
 from wbcal.extract.image import BoardImage
 from wbcal.prompts import DEFAULT_PROMPT, prompt_digest, system_prompt
 
@@ -42,6 +42,73 @@ def output_schema() -> dict[str, Any]:
 def schema_digest() -> str:
     text = json.dumps(output_schema(), sort_keys=True)
     return hashlib.sha256(f"{SCHEMA_VERSION}:{text}".encode()).hexdigest()[:12]
+
+
+@cache
+def region_output_schema() -> dict[str, Any]:
+    """The :class:`RegionReading` contract as structured outputs accepts it."""
+    return transformed_json_schema(TypeAdapter(RegionReading))
+
+
+@cache
+def region_schema_digest() -> str:
+    text = json.dumps(region_output_schema(), sort_keys=True)
+    return hashlib.sha256(text.encode()).hexdigest()[:12]
+
+
+@dataclass(frozen=True)
+class RegionCell:
+    """One cell to re-read, with the date the checked grid gives it."""
+
+    row: int
+    column: int
+    date: dt.date | None
+
+    def describe(self) -> str:
+        when = f" ({self.date.strftime('%a')} {self.date.isoformat()})" if self.date else ""
+        return f"row {self.row}, column {self.column}{when}"
+
+
+@dataclass(frozen=True)
+class RegionSpec:
+    """What a region re-read needs besides the board photo (strategy ``region``).
+
+    ``grid_json`` is the fast reading's layout and date anchors, which passed the alignment
+    check; ``crop`` is an enlarged JPEG of the area around ``cells`` (``None`` when the cells
+    cover most of the board, so a crop would add nothing).
+    """
+
+    grid_json: str
+    cells: tuple[RegionCell, ...]
+    crop: bytes | None = None
+    crop_box: tuple[int, int, int, int] | None = None
+    """``(x, y, width, height)`` of the crop in the board image, before enlarging."""
+
+    def key_parts(self) -> dict[str, Any]:
+        return {
+            "schema": region_schema_digest(),
+            "grid": hashlib.sha256(self.grid_json.encode()).hexdigest(),
+            "cells": [[c.row, c.column] for c in self.cells],
+            "crop": hashlib.sha256(self.crop).hexdigest() if self.crop is not None else "",
+        }
+
+    def text(self) -> str:
+        """The variable part of the request: the checked grid and the cells to re-read."""
+        lines = [
+            "The grid of this board was already read and passed the date check:",
+            self.grid_json,
+            "",
+            "Re-read only these cells:",
+            *(f"- {c.describe()}" for c in self.cells),
+        ]
+        if self.crop is not None:
+            lines += [
+                "",
+                "The second image is an enlarged crop around these cells, to help you read "
+                "small writing. Its edges are approximate; use the full photo to tell which "
+                "cell an item is in.",
+            ]
+        return "\n".join(lines)
 
 
 def date_context(today: dt.date, timezone: str) -> str:
@@ -66,6 +133,9 @@ class ClaudeRequest:
     sample: int = 0
     """Repeat number, so repeated reads of one board (agreement evals) get their own fixture."""
     max_tokens: int = MAX_TOKENS
+    region: RegionSpec | None = None
+    """Set for a region re-read (strategy ``region``); ``prompt_version`` is then the region
+    prompt and the answer is a :class:`RegionReading`."""
 
     @property
     def key(self) -> str:
@@ -82,6 +152,8 @@ class ClaudeRequest:
             "feedback": self.feedback or "",
             "sample": self.sample,
         }
+        if self.region is not None:  # only region reads carry it, so other keys never change
+            parts["region"] = self.region.key_parts()
         return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
     def describe(self) -> dict[str, Any]:
@@ -98,7 +170,15 @@ class ClaudeRequest:
             "timezone": self.timezone,
             "feedback": self.feedback,
             "sample": self.sample,
-        }
+        } | (
+            {}
+            if self.region is None
+            else {
+                "region_cells": [[c.row, c.column] for c in self.region.cells],
+                "region_crop_box": self.region.crop_box,
+                "region_schema_digest": region_schema_digest(),
+            }
+        )
 
     def params(self) -> dict[str, Any]:
         """Keyword arguments for ``client.messages.create`` / ``stream`` / a batch request.
@@ -112,14 +192,15 @@ class ClaudeRequest:
                 "\n\nA previous reading of this same photo failed the date check. Look at the "
                 "grid again and fix these problems:\n" + self.feedback
             )
-        image_block = {
-            "type": "image",
-            "source": {
-                "type": "base64",
-                "media_type": self.image.media_type,
-                "data": base64.standard_b64encode(self.image.data).decode("ascii"),
-            },
-        }
+        image_block = _image_block(self.image.data, self.image.media_type)
+        content: list[dict[str, Any]] = [image_block]
+        schema = output_schema()
+        if self.region is not None:
+            if self.region.crop is not None:
+                content.append(_image_block(self.region.crop, "image/jpeg"))
+            text += "\n\n" + self.region.text()
+            schema = region_output_schema()
+        content.append({"type": "text", "text": text})
         return {
             "model": self.model,
             "max_tokens": self.max_tokens,
@@ -130,11 +211,20 @@ class ClaudeRequest:
                     "cache_control": {"type": "ephemeral"},
                 }
             ],
-            "messages": [
-                {"role": "user", "content": [image_block, {"type": "text", "text": text}]}
-            ],
+            "messages": [{"role": "user", "content": content}],
             "output_config": {
                 "effort": self.effort,
-                "format": {"type": "json_schema", "schema": output_schema()},
+                "format": {"type": "json_schema", "schema": schema},
             },
         }
+
+
+def _image_block(data: bytes, media_type: str) -> dict[str, Any]:
+    return {
+        "type": "image",
+        "source": {
+            "type": "base64",
+            "media_type": media_type,
+            "data": base64.standard_b64encode(data).decode("ascii"),
+        },
+    }

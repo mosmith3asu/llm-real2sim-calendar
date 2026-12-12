@@ -25,7 +25,18 @@ from wbcal.vision.filters import ImageFilters
 
 log = get_logger(__name__)
 
-MODE_ORDER = (TierMode.FAST_ONLY, TierMode.STRONG_ONLY, TierMode.TIERED)
+MODE_ORDER = (
+    TierMode.FAST_ONLY,
+    TierMode.STRONG_ONLY,
+    TierMode.TIERED,
+    TierMode.TIERED_MODEL,
+    TierMode.TIERED_EFFORT,
+    TierMode.TIERED_REGION,
+)
+DEFAULT_MODES = (TierMode.FAST_ONLY, TierMode.STRONG_ONLY, TierMode.TIERED)
+"""What ``wbcal eval`` runs without ``--mode``. The ``tiered-*`` strategy modes are opt-in:
+their escalations are extra requests that need recording first (docs/escalation.md)."""
+STRATEGY_MODES = (TierMode.TIERED_MODEL, TierMode.TIERED_EFFORT, TierMode.TIERED_REGION)
 
 
 @dataclass(frozen=True)

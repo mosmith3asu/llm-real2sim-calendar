@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
     from wbcal.budget import BudgetLedger
     from wbcal.evals.cases import EvalCase
+    from wbcal.evals.runner import EvalRun
     from wbcal.extract import ExtractorConfig, TierMode
     from wbcal.extract.transport import FixtureStore
     from wbcal.vision.filters import ImageFilters
@@ -371,6 +372,16 @@ def extract(
             "tiered-effort or tiered-region.",
         ),
     ] = "tiered",
+    escalate_above: Annotated[
+        float | None,
+        typer.Option(
+            "--escalate-above",
+            min=0.0,
+            max=1.0,
+            help="Escalate when more than this share of events is tagged, for this read only "
+            "(default WBCAL_ESCALATE_UNCERTAIN_RATIO). 0 escalates if anything is tagged.",
+        ),
+    ] = None,
     today: Annotated[
         str | None, typer.Option("--today", help="Date to read the board as of (YYYY-MM-DD).")
     ] = None,
@@ -407,9 +418,14 @@ def extract(
     ledger = BudgetLedger(
         settings.budget_ledger_path, Limits(monthly_budget_usd=settings.monthly_budget_usd)
     )
+    config = ExtractorConfig.from_settings(settings)
+    if escalate_above is not None:
+        from dataclasses import replace
+
+        config = replace(config, escalate_uncertain_ratio=escalate_above)
     extractor = ClaudeExtractor(
         SDKTransport(client),
-        ExtractorConfig.from_settings(settings),
+        config,
         RuleConfig.from_settings(settings),
         ledger=ledger,
         purpose=Purpose.MANUAL,
@@ -466,6 +482,14 @@ def overlay(
     fast: Annotated[
         bool, typer.Option("--fast", help="Draw the fast tier's reading from an escalated trace.")
     ] = False,
+    region: Annotated[
+        bool,
+        typer.Option(
+            "--region",
+            help="Mark the cells a region escalation re-read and show the crop it sent "
+            "(needs a trace from a region escalation).",
+        ),
+    ] = False,
     env_file: Annotated[Path, typer.Option("--env-file")] = Path(".env"),
 ) -> None:
     """Draw a reading on the photo: grid, resolved dates, events coloured by tag. Offline."""
@@ -489,17 +513,43 @@ def overlay(
             typer.echo("error: this file has no fast-tier reading (it was not escalated)", err=True)
             raise typer.Exit(code=1)
         chosen, label = fast_reading, "fast tier reading"
+    trace = None
+    if region:
+        from wbcal.extract.trace import load_trace
+
+        try:
+            trace = load_trace(reading)
+        except ValueError as exc:
+            typer.echo(f"error: --region needs a reading trace: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+        if not trace.region_cells:
+            typer.echo("error: this trace is not from a region escalation", err=True)
+            raise typer.Exit(code=1)
+        label = "region escalation: fast reading with re-read cells merged"
     rendered = render_reading(
         chosen, RuleConfig.from_settings(settings), ReadContext("", ""), check_alignment(chosen)
     )
     box = _parse_crop(grid)
+    photo = load_photo(image)
     picture = draw_reading(
-        load_photo(image),
+        photo,
         chosen,
         rendered,
         grid_box=GridBox(*box) if box else None,
         caption=label,
     )
+    if trace is not None:
+        from wbcal.vision.overlay import draw_region_escalation
+
+        picture = draw_region_escalation(
+            picture,
+            chosen,
+            trace.region_cells,
+            trace.region_crop_box,
+            source_size=trace.image_size,
+            photo_size=(photo.shape[1], photo.shape[0]),
+            grid_box=GridBox(*box) if box else None,
+        )
     if not cv2.imwrite(str(out), picture):
         typer.echo(f"error: could not write {out} (use .png or .jpg)", err=True)
         raise typer.Exit(code=1)
@@ -574,6 +624,15 @@ def eval_(
             "Filtered images are new requests: they need --record once.",
         ),
     ] = None,
+    plots: Annotated[
+        Path | None,
+        typer.Option(
+            "--plots",
+            file_okay=False,
+            help="Write charts here: cost vs F1 per mode, and for tiered modes what each "
+            "escalation did and what it cost (docs/escalation.md).",
+        ),
+    ] = None,
     env_file: Annotated[Path, typer.Option("--env-file")] = Path(".env"),
 ) -> None:
     """Score the extractor on labelled boards. Replays recordings unless --record is given."""
@@ -645,6 +704,9 @@ def eval_(
     typer.echo(text)
     if report_dir is not None:
         typer.echo(f"Report written to {write_report(run, report_dir, details=details)}")
+    if plots is not None:
+        for path in _write_eval_plots(run, plots):
+            typer.echo(f"Chart written to {path}")
     if all(r.extraction is None for r in run.results):
         typer.echo("No board was read. Record responses with `wbcal eval --record`.", err=True)
         raise typer.Exit(code=1)
@@ -656,6 +718,67 @@ def eval_(
             err=True,
         )
         raise typer.Exit(code=1)
+
+
+def _write_eval_plots(run: EvalRun, folder: Path) -> list[Path]:
+    import cv2
+
+    from wbcal.evals.charts import (
+        escalation_cost_bars,
+        escalation_rows,
+        frontier_points,
+        plot_cost_breakdown,
+        plot_escalations,
+        plot_frontier,
+    )
+
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = f"{run.started.date().isoformat()}-{run.config.prompt_version}"
+    charts = [(f"{stamp}-frontier.png", plot_frontier(frontier_points(run)))]
+    if any(m.is_tiered for m in run.modes):
+        charts += [
+            (f"{stamp}-escalations.png", plot_escalations(escalation_rows(run))),
+            (
+                f"{stamp}-escalation-cost.png",
+                plot_cost_breakdown(escalation_cost_bars(run), title="Mean cost of one escalation"),
+            ),
+        ]
+    written = []
+    for name, image in charts:
+        path = folder / name
+        cv2.imwrite(str(path), image)
+        written.append(path)
+    return written
+
+
+@app.command(name="plot-cost")
+def plot_cost(
+    traces: Annotated[
+        list[Path],
+        typer.Argument(help="Reading traces (from --save or WBCAL_SAVE_READINGS).", exists=True),
+    ],
+    out: Annotated[Path, typer.Option("--out", help="Image to write (.png or .jpg).")],
+) -> None:
+    """Chart what each traced reading cost, split by kind of token. Offline."""
+    import cv2
+
+    from wbcal.evals.charts import plot_cost_breakdown, trace_cost_bar
+    from wbcal.extract.trace import load_trace
+
+    bars = []
+    for path in traces:
+        try:
+            trace = load_trace(path)
+        except ValueError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+        strategy = trace.data["response"].get("escalation_strategy")
+        label = f"{trace.tier}" + (f" ({strategy})" if strategy else "")
+        bars.append(trace_cost_bar(label, trace.calls))
+    if not cv2.imwrite(str(out), plot_cost_breakdown(bars, title="Cost of each reading")):
+        typer.echo(f"error: could not write {out} (use .png or .jpg)", err=True)
+        raise typer.Exit(code=1)
+    typer.echo(f"Chart written to {out}: {len(bars)} reading(s).")
 
 
 def _record_first_reads(

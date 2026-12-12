@@ -238,3 +238,37 @@ def test_eval_compares_escalation_strategies_on_the_boards_that_escalate(tmp_pat
     assert "| Two-tier, effort escalation | 1 (boosted 1) |" in text
     assert "| Two-tier, region escalation | 1 (region 1) |" in text
     assert f"- Two-tier, region escalation, `{shaky}`:" in text
+    # The video charts read the same run: one escalated board per strategy, none made worse.
+    from wbcal.evals.charts import escalation_cost_bars, escalation_rows, frontier_points
+
+    rows = {r.label: r for r in escalation_rows(run)}
+    assert len(rows) == 3
+    assert all(len(r.outcomes) == 1 and r.outcomes[0] >= 0 for r in rows.values())
+    assert all(r.extra_cost > 0 for r in rows.values())
+    bars = escalation_cost_bars(run)
+    assert [b.total for b in bars] == pytest.approx([r.extra_cost for r in rows.values()])
+    points = frontier_points(run)
+    assert len(points) == 4 and all(0 < p.f1 <= 1 for p in points)
+
+
+def test_eval_plots_writes_the_charts(
+    recorded: tuple[Path, list[EvalCase]], tmp_path: Path
+) -> None:
+    fixtures, _ = recorded
+    plots = tmp_path / "plots"
+    args = ["eval", "--fixtures", str(fixtures), "--limit", "5", "--plots", str(plots)]
+    args += ["--report-dir", str(tmp_path)]
+    for dataset in DATASETS:
+        args += ["--dataset", str(dataset)]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    names = sorted(p.name.split("-", 3)[-1] for p in plots.glob("*.png"))
+    assert names == [
+        f"{DEFAULT_PROMPT}-{n}.png" for n in ("escalation-cost", "escalations", "frontier")
+    ]
+    args = ["eval", "--fixtures", str(fixtures), "--limit", "5", "--mode", "fast"]
+    args += ["--plots", str(tmp_path / "fast"), "--report-dir", str(tmp_path / "r")]
+    for dataset in DATASETS:
+        args += ["--dataset", str(dataset)]
+    assert CliRunner().invoke(app, args).exit_code == 0
+    assert [p.name.endswith("frontier.png") for p in (tmp_path / "fast").iterdir()] == [True]

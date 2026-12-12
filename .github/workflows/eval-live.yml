@@ -57,11 +57,12 @@ jobs:
           args=()
           for m in $MODES; do args+=(--mode "$m"); done
           uv run wbcal eval --record --batch --max-cost "$MAX_COST" "${args[@]}" \
-            --details --report-dir docs/evals
+            --details --report-dir docs/evals --plots docs/evals/plots
       - name: Upload report and recordings
         uses: actions/upload-artifact@v4
         with:
           name: eval-${{ github.run_id }}
           path: |
             docs/evals/*.md
+            docs/evals/plots/
             tests/data/recorded/

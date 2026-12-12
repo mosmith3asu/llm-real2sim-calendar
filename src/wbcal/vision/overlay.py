@@ -152,3 +152,72 @@ def _with_legend(
         info = f"{caption} | {info}"
     cv2.putText(bar, _fit_text(info, w - 20, 0.5), (10, 55), _FONT, 0.5, (30, 30, 30), 1)
     return np.vstack([canvas, bar])
+
+
+REGION = (180, 60, 200)
+"""Magenta: the cells and crop box of a region escalation."""
+
+
+def draw_region_escalation(
+    picture: ImageArray,
+    reading: WhiteboardReading,
+    cells: list[tuple[int, int]],
+    crop_box: tuple[int, int, int, int] | None,
+    *,
+    source_size: tuple[int, int],
+    photo_size: tuple[int, int],
+    grid_box: GridBox | None = None,
+) -> ImageArray:
+    """Mark a region escalation on an overlay from :func:`draw_reading`.
+
+    The re-read cells get a thick outline, the crop box (in the coordinates of the image Claude
+    read, ``source_size``) a dashed one, and the crop itself is shown enlarged in a panel on the
+    right, so the video can show what the strong model was sent. ``photo_size`` is the size of
+    the photo the overlay was drawn on; boxes are scaled when the two differ.
+    """
+    pw, ph = photo_size
+    canvas = picture.copy()
+    box = grid_box or GridBox(0, 0, pw, ph)
+    rows, cols = reading.layout.rows, reading.layout.columns
+    thickness = max(2, round(ph / 300))
+    for row, col in cells:
+        if row > rows or col > cols:
+            continue
+        x0, y0, x1, y1 = _cell_rect(box, rows, cols, CellRef(row=row, column=col))
+        cv2.rectangle(canvas, (x0, y0), (x1, y1), REGION, thickness + 1, cv2.LINE_AA)
+    panel_rows = canvas.shape[0]
+    if crop_box is None:
+        note = np.full((panel_rows, max(240, pw // 4), 3), 255, dtype=np.uint8)
+        _put(note, "region re-read:", (12, 40), 0.7, REGION)
+        _put(note, f"{len(cells)} cells, no crop", (12, 75), 0.7, REGION)
+        _put(note, "(cells cover most", (12, 110), 0.6, REGION)
+        _put(note, " of the board)", (12, 140), 0.6, REGION)
+        return np.hstack([canvas, note])
+    sx, sy = pw / source_size[0], ph / source_size[1]
+    x, y, w, h = crop_box
+    x0, y0 = round(x * sx), round(y * sy)
+    x1, y1 = min(pw, round((x + w) * sx)), min(ph, round((y + h) * sy))
+    for start in range(x0, x1, 24):
+        end = min(start + 12, x1)
+        cv2.line(canvas, (start, y0), (end, y0), REGION, thickness, cv2.LINE_AA)
+        cv2.line(canvas, (start, y1), (end, y1), REGION, thickness, cv2.LINE_AA)
+    for start in range(y0, y1, 24):
+        end = min(start + 12, y1)
+        cv2.line(canvas, (x0, start), (x0, end), REGION, thickness, cv2.LINE_AA)
+        cv2.line(canvas, (x1, start), (x1, end), REGION, thickness, cv2.LINE_AA)
+    crop = picture[y0:y1, x0:x1]
+    if crop.size == 0:
+        return canvas
+    scale = (panel_rows - 60) / crop.shape[0]
+    width = max(1, round(crop.shape[1] * scale))
+    if width > pw:  # keep the panel no wider than the photo
+        scale = pw / crop.shape[1]
+        width = pw
+    enlarged = cv2.resize(
+        crop, (width, max(1, round(crop.shape[0] * scale))), interpolation=cv2.INTER_CUBIC
+    )
+    panel = np.full((panel_rows, width + 20, 3), 255, dtype=np.uint8)
+    panel[50 : 50 + enlarged.shape[0], 10 : 10 + width] = enlarged
+    cv2.rectangle(panel, (9, 49), (10 + width, 50 + enlarged.shape[0]), REGION, 2)
+    _put(panel, f"sent to the strong model ({len(cells)} cells)", (10, 34), 0.6, REGION)
+    return np.hstack([canvas, panel])

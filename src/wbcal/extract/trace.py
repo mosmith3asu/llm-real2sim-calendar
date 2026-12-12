@@ -46,6 +46,32 @@ class ReadingTrace:
         return None if raw is None else WhiteboardReading.model_validate(raw)
 
     @property
+    def region_cells(self) -> list[tuple[int, int]]:
+        """Cells a region escalation re-read; empty for any other trace."""
+        region = self.data["response"].get("region") or {}
+        return [(int(r), int(c)) for r, c in region.get("cells", [])]
+
+    @property
+    def region_crop_box(self) -> tuple[int, int, int, int] | None:
+        """``(x, y, w, h)`` of the crop sent with a region re-read, in the board image."""
+        box = (self.data["response"].get("region") or {}).get("crop_box")
+        return None if box is None else (int(box[0]), int(box[1]), int(box[2]), int(box[3]))
+
+    @property
+    def image_size(self) -> tuple[int, int]:
+        """``(width, height)`` of the image Claude read."""
+        return int(self.data["image"]["width"]), int(self.data["image"]["height"])
+
+    @property
+    def calls(self) -> list[dict[str, Any]]:
+        """Every Claude call of the extraction, with its tier, tokens and cost."""
+        return list(self.data["response"]["calls"])
+
+    @property
+    def tier(self) -> str:
+        return str(self.data["response"]["tier"])
+
+    @property
     def image_sha256(self) -> str:
         return str(self.data["image"]["sha256"])
 
@@ -147,6 +173,15 @@ def trace_record(
             "model": extraction.model,
             "escalated": extraction.escalated,
             "escalation_reasons": list(extraction.escalation_reasons),
+            "escalation_strategy": extraction.escalation_strategy,
+            "region": None
+            if not extraction.region_cells
+            else {
+                "cells": [list(c) for c in extraction.region_cells],
+                "crop_box": None
+                if extraction.region_crop_box is None
+                else list(extraction.region_crop_box),
+            },
             "cost_usd": round(extraction.cost_usd, 6),
             "calls": [_attempt(a) for a in extraction.attempts],
             "reading": extraction.reading.model_dump(mode="json"),

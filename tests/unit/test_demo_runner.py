@@ -10,19 +10,18 @@ import pytest
 
 from tests.extract_helpers import (
     CONFIG,
-    FAST,
     RULES,
-    STRONG,
     TODAY,
     good_reading,
     mostly_uncertain,
     tiny_image,
 )
+from tests.unit.test_escalation_strategies import region_answer, responder
 from wbcal.config import load_settings
 from wbcal.demo import Demo, DemoOptions
-from wbcal.demo.runner import request_summary
-from wbcal.extract import ClaudeExtractor
-from wbcal.extract.fakes import ScriptedTransport, fake_message
+from wbcal.demo.runner import compare_trace, request_summary
+from wbcal.extract import ClaudeExtractor, TierMode
+from wbcal.extract.fakes import ScriptedTransport
 from wbcal.extract.trace import load_trace
 
 REPO = Path(__file__).resolve().parents[2]
@@ -58,16 +57,14 @@ class FakeWbcal:
         self.calls: list[list[str]] = []
         self.calendar = ["2026-11-03 (all day)  Book club"]
 
-    def _trace(self, folder: Path, escalate: bool) -> None:
+    def _trace(self, folder: Path, escalate: bool, mode: str = "tiered") -> None:
         fast = mostly_uncertain(good_reading()) if escalate else good_reading()
-        transport = ScriptedTransport(
-            {FAST: fake_message(fast), STRONG: fake_message(good_reading(), model=STRONG)}
-        )
+        transport = ScriptedTransport(responder(region_answer("Dentist", "Camping"), fast=fast))
         image = tiny_image(seed=len(self.calls))
         at = NOW + dt.timedelta(seconds=len(self.calls))
-        ClaudeExtractor(transport, CONFIG, RULES, clock=lambda: at, trace_dir=folder).extract(
-            image, TODAY
-        )
+        ClaudeExtractor(
+            transport, CONFIG, RULES, clock=lambda: at, trace_dir=folder, mode=TierMode(mode)
+        ).extract(image, TODAY)
         images = self.state / "images"
         images.mkdir(parents=True, exist_ok=True)
         (images / f"{image.sha256}.jpg").write_bytes(image.data)
@@ -88,7 +85,7 @@ class FakeWbcal:
                 (target / "000000.jpg").write_bytes(tiny_image().data)
             else:
                 target.write_bytes(tiny_image().data)
-        elif command in {"calibrate", "overlay"}:
+        elif command in {"calibrate", "overlay", "plot-cost"}:
             Path(_option(args, "--out")).write_bytes(b"png")
         elif command == "detect":
             for name in ("--out", "--csv", "--plot"):
@@ -98,7 +95,8 @@ class FakeWbcal:
             self._trace(self.state / "readings", escalate=source.endswith("04-messy"))
             self.calendar.append(f"2026-11-1{len(self.calendar)} (all day)  New {len(self.calls)}")
         elif command == "extract":
-            self._trace(Path(_option(args, "--save")), escalate=False)
+            forced = "--escalate-above" in args and _option(args, "--escalate-above") == "0"
+            self._trace(Path(_option(args, "--save")), forced, _option(args, "--mode"))
         return 0
 
     def snapshot(self, _settings: object, path: Path) -> list[str]:
@@ -155,9 +153,26 @@ def test_full_run_files_every_segment(tmp_path: Path, env: Path) -> None:
         assert (folder / name).is_file(), name
     assert "Today is 2026-11-05" in traces[0].read_text()
     # Segment 5: the messy take escalated, so both tiers are side by side with both overlays.
-    side = out / "05-escalation" / "04-messy" / "tiers_side_by_side.txt"
+    messy = out / "05-escalation" / "04-messy"
+    side = messy / "tiers_side_by_side.txt"
     assert "STRONG" in side.read_text()
-    assert list((out / "05-escalation" / "04-messy").glob("*/overlay_fast.png"))
+    assert list(messy.glob("*/overlay_fast.png"))
+    # Then the same photo once per strategy, forced to escalate, with overlays and a cost chart.
+    extracts = [c for c in fake.calls if c[2:3] == ["extract"]]
+    assert [_option(c, "--mode") for c in extracts] == [
+        "tiered-model",
+        "tiered-effort",
+        "tiered-region",
+    ]
+    assert all(_option(c, "--escalate-above") == "0" and "--show-tiers" in c for c in extracts)
+    for name in ("overlay_model.png", "overlay_effort.png", "overlay_region.png",
+                 "overlay_region_cells.png", "cost_by_strategy.png"):  # fmt: skip
+        assert (messy / name).is_file(), name
+    regions = [c for c in fake.calls if c[2:3] == ["overlay"] and "--region" in c]
+    assert len(regions) == 1 and "region_trace" in regions[0][4]
+    (chart,) = [c for c in fake.calls if c[2:3] == ["plot-cost"]]
+    assert len([a for a in chart if a.endswith(".json")]) == 3
+    assert "cost_by_strategy.png" in text
     # Segment 6: before, after and the difference.
     diff = (out / "06-diff-sync" / "01-add" / "calendar_diff.txt").read_text()
     assert diff.startswith("+ ")
@@ -203,6 +218,26 @@ def test_request_summary_reads_a_trace(tmp_path: Path) -> None:
     text = request_summary(trace.data)
     assert "claude-haiku-5-5" in text and "claude-opus-5-5" in text
     assert "Escalated: True" in text
+
+
+@pytest.mark.parametrize(
+    ("mode", "label"),
+    [
+        ("tiered-model", "STRONG, model escalation"),
+        ("tiered-effort", "BOOSTED, effort escalation"),
+        ("tiered-region", "REGION, region escalation"),
+    ],
+)
+def test_side_by_side_counts_any_escalation_tier(tmp_path: Path, mode: str, label: str) -> None:
+    """Effort and region escalations used to show as STRONG ($0.0000)."""
+    from wbcal.config import Settings
+
+    FakeWbcal(tmp_path)._trace(tmp_path / "r", escalate=True, mode=mode)
+    trace = load_trace(next((tmp_path / "r").glob("*.json")))
+    extra = sum(c["cost_usd"] for c in trace.calls if c["tier"] != "fast")
+    assert extra > 0
+    text = compare_trace(trace.data, Settings(_env_file=None))  # type: ignore[call-arg]
+    assert text.splitlines()[0].rstrip().endswith(f"{label} (${extra:.4f})")
 
 
 def test_cli_demo_architecture_only(

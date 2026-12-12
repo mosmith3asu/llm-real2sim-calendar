@@ -67,7 +67,11 @@ demo_materials/<date-time>/
   03-change-detection/    per take: detector.mp4, detector.png, detector.csv, detect.txt; tune.txt
   04-extraction/          per reading: sent_to_claude.jpg, request.txt, reading.json, trace.json,
                           overlay.png (and overlay_fast.png when it escalated)
-  05-escalation/          tiers_side_by_side.txt and both overlays for the messy take
+  05-escalation/          for the messy take: tiers_side_by_side.txt when it escalated, then the
+                          same photo read once per escalation strategy (forced to escalate if
+                          anything is tagged): extract_<strategy>.txt, overlay_<strategy>.png,
+                          overlay_region_cells.png (cells re-read and the crop sent),
+                          cost_by_strategy.png
   06-diff-sync/           per take: plan_dry_run.txt, run.txt, calendar_before/after, calendar_diff
   07-guards-evals/        mass-delete run, status, report, eval report, eval replay, simulations
   takes/                  raw camera frames of every take
@@ -81,8 +85,12 @@ Each is a normal command you can also run by hand.
 | --- | --- |
 | `wbcal detect --source <take> --out v.mp4 --panel-height 540 --csv d.csv --plot d.png` | Debug video at a chosen panel size, one CSV row per frame, a chart of changed area against the read threshold with each read marked |
 | `WBCAL_SAVE_READINGS=true` (live run) or `wbcal extract <photo> --save DIR` | A reading trace per photo in `data/runtime/readings/`: the request (model, effort, prompt version and digest, the date context after the cached prefix), every call's stop reason, tokens and cost, the reading used, and the fast reading it replaced. Deleted with the photos after `WBCAL_KEEP_IMAGES_DAYS`. |
-| `wbcal extract <photo> --show-tiers` | Fast and strong readings in two columns with their costs and the escalation reason |
+| `wbcal extract <photo> --show-tiers` | Fast and escalated readings in two columns with their costs and the escalation reason |
+| `wbcal extract <photo> --mode tiered-region --escalate-above 0 --save DIR` | Force one escalation strategy on one photo (`tiered-model`, `tiered-effort`, `tiered-region`); `--escalate-above 0` escalates if anything is tagged |
 | `wbcal overlay <photo> <trace or reading.json> --out o.png [--grid x,y,w,h] [--fast]` | The grid, each cell's resolved date and each event drawn on the photo, coloured clear, `[?]`, `[!]` or not synced |
+| `wbcal overlay <photo> <region trace> --out o.png --region` | The cells a region escalation re-read (magenta), the crop box it sent (dashed), and the crop enlarged in a side panel |
+| `wbcal plot-cost <trace>... --out c.png` | One bar per reading: dollars split into cache read, cache write, input and output tokens |
+| `wbcal eval ... --plots DIR` | Charts of the run: cost per board vs F1 with the frontier, each escalated board better / same / worse per strategy, and the token split of one escalation per strategy (the `eval-live` workflow uploads them) |
 | `wbcal run --source <folder> --interval 0.5` | Replay recorded frames at the camera's frame rate |
 
 The overlay places items by grid cell, not by pixel (the contract has no pixel positions), so

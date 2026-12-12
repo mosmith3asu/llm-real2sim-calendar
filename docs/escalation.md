@@ -69,6 +69,29 @@ uv run wbcal eval --mode fast --mode tiered-model --mode tiered-effort --mode ti
   cost per escalation. The summary table gives each mode's overall F1, cost per board and
   escalation rate.
 
+`--plots DIR` also draws the comparison as charts: cost per board against F1 (with the
+frontier), each escalated board better / same / worse per strategy, and the token split of one
+escalation per strategy. For a single photo, `wbcal extract <photo> --mode tiered-region
+--escalate-above 0 --save DIR` forces a strategy, `wbcal overlay ... --region` draws the cells
+and crop it re-read, and `wbcal plot-cost` charts what each saved reading cost.
+
+## First results (2026-12-12)
+
+`eval-live` run 49004273503 (extract_v2, 51 boards, the same 4 boards escalate in every mode,
+$0.11 paid; the fast reads were replayed from run 47978855497):
+
+| Mode | F1 | Cost per board | Escalated boards: F1 before -> after | Better / same / worse | Extra cost per escalation |
+| --- | --- | --- | --- | --- | --- |
+| Fast only | 0.966 | $0.0024 | - | - | - |
+| Two-tier, model escalation | 0.969 | $0.0069 | 0.900 -> 0.950 | 1 / 3 / 0 | $0.0570 |
+| Two-tier, effort escalation | 0.969 | $0.0026 | 0.900 -> 0.950 | 1 / 3 / 0 | $0.0025 |
+| Two-tier, region escalation | 0.966 | $0.0043 | 0.900 -> 0.900 | 0 / 4 / 0 | $0.0247 |
+
+Effort escalation fixed the same board Opus fixed (`board_045`, a wrong date) for about 1/23 of
+the cost. Region escalation changed no score on these boards (`board_045` kept its wrong date)
+and cost about ten times the effort re-read. Four escalated boards is a
+small sample; the default stays `model` until a larger eval set (research roadmap E0) agrees.
+
 From the GitHub Actions tab, the `eval-live` workflow takes the same modes, for example
 `fast tiered-model tiered-effort tiered-region`, and its `reuse_run` input replays an earlier
 run's recordings so only the new escalations are paid for.

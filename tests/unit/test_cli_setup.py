@@ -279,6 +279,8 @@ def test_run_once_writes_through_mcp_to_google(
     assert "applied" in result.output
     assert "dry run" not in result.output
     assert len(made.events) == 5
+    assert f"syncing to {made.id}" in result.output
+    assert result.output.count("wrote create") == 5
     assert fake.closes >= 1
     assert all(e["extendedProperties"]["private"]["wbcal"] == "1" for e in made.events.values())
     history = tmp_path / "data" / "runtime" / "history.jsonl"

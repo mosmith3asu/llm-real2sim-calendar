@@ -96,3 +96,43 @@ class DryRunCalendar:
         if self._created.pop(event_id, None) is None:
             self._deleted.add(event_id)
         self.writes.append(PlannedWrite("delete", event.fields))
+
+
+class RecordingCalendar:
+    """Wraps a backend: every call goes through, and successful writes are recorded too.
+
+    ``wbcal run --once`` uses it to list what it wrote, the same way a dry run lists what it
+    would write, so a user can find the new events in Google Calendar.
+    """
+
+    def __init__(self, backend: CalendarBackend) -> None:
+        self.backend = backend
+        self.writes: list[PlannedWrite] = []
+
+    def take_writes(self) -> list[PlannedWrite]:
+        """The writes made since the last call."""
+        writes, self.writes = self.writes, []
+        return writes
+
+    def list_events(self, start: dt.date, end: dt.date) -> list[CalendarEvent]:
+        return self.backend.list_events(start, end)
+
+    def get_event(self, event_id: str) -> CalendarEvent:
+        return self.backend.get_event(event_id)
+
+    def create_event(self, fields: EventFields, private: Mapping[str, str]) -> CalendarEvent:
+        event = self.backend.create_event(fields, private)
+        self.writes.append(PlannedWrite("create", event.fields))
+        return event
+
+    def update_event(
+        self, event_id: str, fields: EventFields, private: Mapping[str, str]
+    ) -> CalendarEvent:
+        event = self.backend.update_event(event_id, fields, private)
+        self.writes.append(PlannedWrite("update", event.fields))
+        return event
+
+    def delete_event(self, event_id: str) -> None:
+        event = self.backend.get_event(event_id)
+        self.backend.delete_event(event_id)
+        self.writes.append(PlannedWrite("delete", event.fields))

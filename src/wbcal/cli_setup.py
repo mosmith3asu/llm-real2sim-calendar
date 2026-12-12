@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
     from wbcal.calendar.base import CalendarBackend
     from wbcal.calendar.google import GoogleCalendars
-    from wbcal.live.dryrun import DryRunCalendar
+    from wbcal.live.dryrun import DryRunCalendar, RecordingCalendar
     from wbcal.pipeline import RunResult
     from wbcal.vision.filters import ImageFilters
 
@@ -423,12 +423,21 @@ def _checkpointer(settings: Settings, dry_run: bool) -> Iterator[BaseCheckpointS
             yield saver
 
 
-def _print_result(trigger: str, result: RunResult, dry: DryRunCalendar | None) -> None:
+def _print_result(
+    trigger: str,
+    result: RunResult,
+    dry: DryRunCalendar | None,
+    wrote: RecordingCalendar | None = None,
+) -> None:
+    """One summary line, then each write: what a dry run would do, or what ``--once`` did."""
     stamp = dt.datetime.now().strftime("%H:%M:%S")
     typer.echo(f"{stamp}  {trigger:<7} {result.summary(dry_run=dry is not None)}")
     if dry is not None:
         for write in dry.take_writes():
             typer.echo(f"           would {write.describe()}")
+    if wrote is not None:
+        for write in wrote.take_writes():
+            typer.echo(f"           wrote {write.describe()}")
 
 
 def run(
@@ -512,6 +521,7 @@ def _run(
         LiveLoop,
         LoopConfig,
         LoopStatus,
+        RecordingCalendar,
         prune_checkpoints,
         prune_images,
     )
@@ -530,7 +540,9 @@ def _run(
         return dt.datetime.now(tz)
 
     dry = DryRunCalendar(backend) if dry_run else None
-    calendar: CalendarBackend = dry if dry is not None else backend
+    # --once lists what it wrote, so the user can find the events in Google Calendar.
+    wrote = RecordingCalendar(backend) if once is not None and dry is None else None
+    calendar: CalendarBackend = dry or wrote or backend
     ledger = BudgetLedger(
         settings.budget_ledger_path,
         Limits(
@@ -578,9 +590,10 @@ def _run(
         )
         try:
             if once is not None:
+                typer.echo(f"Reading {once}; syncing to {label}.")
                 image = prepare_image(once, crop=settings.board_crop, filters=image_filters)
                 result = pipeline.read(image, clock().date())
-                _print_result("photo", result, dry)
+                _print_result("photo", result, dry, wrote)
                 return
             resumed = pipeline.resume()
             if resumed is not None:

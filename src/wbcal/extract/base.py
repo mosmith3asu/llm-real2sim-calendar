@@ -99,6 +99,10 @@ class Extraction:
     """The fast tier's reading when it was replaced by an escalation (for evals)."""
     fast_reading: WhiteboardReading | None = field(default=None, compare=False)
     """The fast tier's raw reading when it was replaced by an escalation (``--show-tiers``)."""
+    region_cells: tuple[tuple[int, int], ...] = field(default=(), compare=False)
+    """``(row, column)`` of the cells a region escalation re-read (``wbcal overlay --region``)."""
+    region_crop_box: tuple[int, int, int, int] | None = field(default=None, compare=False)
+    """``(x, y, w, h)`` in the board image of the enlarged crop sent with the region re-read."""
 
     @property
     def alignment(self) -> AlignmentReport:

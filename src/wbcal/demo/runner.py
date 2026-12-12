@@ -9,7 +9,8 @@ calendar from the same frames, and files everything by video segment:
       02-board-finding/     camera photo, board outline preview
       03-change-detection/  per take: debug video, per-frame CSV and chart, wbcal tune table
       04-extraction/        per take: the photo sent, request summary, reading JSON, overlay
-      05-escalation/        fast vs strong readings side by side, both overlays
+      05-escalation/        fast vs escalated readings, one read per escalation strategy
+                            (overlays, region cells and crop, cost chart)
       06-diff-sync/         per take: plan, run summary, calendar before/after and the diff
       07-guards-evals/      held mass delete, status, report, eval replay, simulations
       takes/                the raw camera frames of every take
@@ -68,6 +69,7 @@ PACKAGES = (
     "structlog",
     "typer",
 )
+STRATEGIES = ("model", "effort", "region")
 CALENDAR_DAYS_BEFORE = 45
 CALENDAR_DAYS_AFTER = 90
 
@@ -529,15 +531,25 @@ class Demo:
         return folder
 
     def overlay(
-        self, photo: Path, reading: Path, out: Path, segment: int, label: str, *, fast: bool = False
+        self,
+        photo: Path,
+        reading: Path,
+        out: Path,
+        segment: int,
+        label: str,
+        *,
+        fast: bool = False,
+        region: bool = False,
     ) -> None:
         args = ["overlay", str(photo), str(reading), "--out", str(out)]
         if self.options.grid:
             args += ["--grid", self.options.grid]
         if fast:
             args.append("--fast")
+        if region:
+            args.append("--region")
         self.wb(args, None)
-        tier = "fast tier" if fast else "final"
+        tier = "fast tier" if fast else "re-read cells and the crop sent" if region else "final"
         self.note(segment, out, f"{label}: {tier} reading drawn on the photo")
 
     def escalation(self, take: Take, traces: Sequence[Path]) -> None:
@@ -551,11 +563,11 @@ class Demo:
             text = compare_trace(load_trace(trace).data, self.settings)
             path = folder / "tiers_side_by_side.txt"
             path.write_text(text + "\n", encoding="utf-8")
-            self.note(5, path, "Fast vs strong reading of the same photo, with costs")
-            return
-        self.prompt.say(
-            "This take did not escalate on its own (that is the common case: about 8% of boards)."
-        )
+            self.note(5, path, "Fast vs escalated reading of the same photo, with costs")
+        else:
+            self.prompt.say(
+                "This take did not escalate on its own (the common case: about 8% of boards)."
+            )
         photo = next(
             (
                 self.settings.images_dir / f"{load_trace(t).image_sha256}.jpg"
@@ -566,30 +578,41 @@ class Demo:
         if photo is None or not photo.is_file():
             return
         if not self.prompt.confirm(
-            "Read the same photo with each tier separately for a side-by-side? "
-            "(one Haiku and one Opus call, about $0.25)",
+            "Read the same photo once per escalation strategy (model, effort, region), "
+            "escalating if anything is tagged? (three Haiku reads plus the re-reads, "
+            "about $0.10)",
             True,
         ):
             return
-        tiers: dict[str, Path] = {}
-        for mode in ("fast", "strong"):
-            save = folder / f"{mode}_trace"
-            self.wb(
-                ["extract", str(photo), "--mode", mode, "--save", str(save)],
-                folder / f"extract_{mode}.txt",
-                demo_env=True,
-            )
+        self.compare_strategies(photo, folder)
+
+    def compare_strategies(self, photo: Path, folder: Path) -> None:
+        """Segment 5: one photo, each escalation strategy forced, with overlays and a cost chart."""
+        from wbcal.extract.trace import load_trace
+
+        saved: list[Path] = []
+        for strategy in STRATEGIES:
+            mode = f"tiered-{strategy}"
+            save = folder / f"{strategy}_trace"
+            log = folder / f"extract_{strategy}.txt"
+            args = ["extract", str(photo), "--mode", mode, "--escalate-above", "0"]
+            self.wb([*args, "--show-tiers", "--save", str(save)], log, demo_env=True)
+            self.note(5, log, f"{strategy} escalation: fast and escalated readings side by side")
             found = sorted(save.glob("*.json")) if save.is_dir() else []
-            if found:
-                tiers[mode] = found[-1]
-                self.overlay(photo, found[-1], folder / f"overlay_{mode}.png", 5, mode)
-        if len(tiers) == 2:
-            text = compare_traces(
-                load_trace(tiers["fast"]).data, load_trace(tiers["strong"]).data, self.settings
-            )
-            path = folder / "tiers_side_by_side.txt"
-            path.write_text(text + "\n", encoding="utf-8")
-            self.note(5, path, "Fast vs strong reading of the same photo (read separately)")
+            if not found:
+                continue
+            trace = found[-1]
+            saved.append(trace)
+            data = load_trace(trace)
+            self.overlay(photo, trace, folder / f"overlay_{strategy}.png", 5, strategy)
+            if data.region_cells:
+                self.overlay(
+                    photo, trace, folder / "overlay_region_cells.png", 5, strategy, region=True
+                )
+        if saved:
+            chart = folder / "cost_by_strategy.png"
+            self.wb(["plot-cost", *map(str, saved), "--out", str(chart)], None, env=False)
+            self.note(5, chart, "What each strategy's reading cost, split by kind of token")
 
     # ------------------------------------------------------------------ segment 7
 
@@ -741,22 +764,17 @@ def compare_trace(trace: Mapping[str, Any], settings: Settings) -> str:
         _render(res["fast_reading"], settings),
         _render(res["reading"], settings),
         fast_cost=sum(c["cost_usd"] for c in calls if c["tier"] == "fast"),
-        strong_cost=sum(c["cost_usd"] for c in calls if c["tier"] == "strong"),
+        strong_cost=sum(c["cost_usd"] for c in calls if c["tier"] != "fast"),
         reasons=res["escalation_reasons"],
+        strong_label=_escalated_label(res),
     )
 
 
-def compare_traces(fast: Mapping[str, Any], strong: Mapping[str, Any], settings: Settings) -> str:
-    """Side by side of two traces of the same photo read with one tier each."""
-    from wbcal.extract.compare import side_by_side
-
-    f, s = fast["response"], strong["response"]
-    return side_by_side(
-        _render(f["reading"], settings),
-        _render(s["reading"], settings),
-        fast_cost=float(f["cost_usd"]),
-        strong_cost=float(s["cost_usd"]),
-    )
+def _escalated_label(response: Mapping[str, Any]) -> str:
+    """Column title for the escalated reading: its tier, and the strategy when traced."""
+    tier = str(response.get("tier") or "strong").upper()
+    strategy = response.get("escalation_strategy")
+    return f"{tier}, {strategy} escalation" if strategy else tier
 
 
 def snapshot_calendar(settings: Settings, path: Path) -> list[str]:

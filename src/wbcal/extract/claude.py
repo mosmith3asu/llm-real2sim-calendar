@@ -102,6 +102,8 @@ class _TierRead:
     reading: WhiteboardReading
     rendered: RenderedReading
     attempts: tuple[Attempt, ...]
+    region_cells: tuple[tuple[int, int], ...] = ()
+    region_crop_box: tuple[int, int, int, int] | None = None
 
 
 class ClaudeExtractor:
@@ -187,6 +189,8 @@ class ClaudeExtractor:
             escalation_strategy=strategy if reasons else None,
             fast_rendered=fast_rendered,
             fast_reading=fast_reading,
+            region_cells=read.region_cells,
+            region_crop_box=read.region_crop_box,
         )
         log.info(
             "extraction_done",
@@ -340,7 +344,13 @@ class ClaudeExtractor:
             alignment,
         )
         attempt = replace(attempt, alignment_ok=alignment.ok)
-        return _TierRead(reading=merged, rendered=rendered, attempts=(attempt,))
+        return _TierRead(
+            reading=merged,
+            rendered=rendered,
+            attempts=(attempt,),
+            region_cells=tuple((c.row, c.column) for c in cells),
+            region_crop_box=spec.crop_box,
+        )
 
     def _read_tier(self, tier: Tier, image: BoardImage, today: dt.date) -> _TierRead:
         """One read on ``tier``, with the single feedback retry on an alignment failure."""

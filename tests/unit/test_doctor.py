@@ -55,10 +55,15 @@ def test_anthropic_profile_detected() -> None:
     assert check_anthropic(settings).status is Status.OK
 
 
-def test_google_skipped_for_memory_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_memory_backend_warns_that_nothing_reaches_google(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A memory backend left in .env looked like a passing check while nothing was synced."""
     monkeypatch.setenv("WBCAL_CALENDAR_BACKEND", "memory")
-    checks = check_google(load_settings(env_file=None))
-    assert [c.status for c in checks] == [Status.OK]
+    (check,) = check_google(load_settings(env_file=None))
+    assert check.status is Status.WARN
+    assert "never reach Google Calendar" in check.detail
+    assert check.hint is not None and "WBCAL_CALENDAR_BACKEND=google" in check.hint
 
 
 def test_google_files_and_calendar(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

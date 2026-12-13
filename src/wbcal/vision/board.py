@@ -2,8 +2,11 @@
 
 The board is found as the largest bright quadrilateral in the frame. Grid lines and writing
 split the white surface into pieces, so the bright mask is closed with a kernel wider than a
-marker stroke before contours are traced. When detection fails, a manual crop
-(``WBCAL_BOARD_CROP``, suggested by ``wbcal calibrate``) or the whole frame is used instead.
+marker stroke before contours are traced. When detection fails, the whole frame is used instead.
+
+Two manual overrides skip detection entirely. ``WBCAL_BOARD_CORNERS`` holds four corners the user
+clicked with ``wbcal board select`` (stored as fractions of the frame, so they survive a change
+of capture size); it wins over ``WBCAL_BOARD_CROP``, an axis-aligned ``x,y,w,h`` rectangle.
 Layout and perspective inside the board are Claude's job; this module only crops.
 """
 
@@ -19,9 +22,14 @@ import numpy.typing as npt
 from wbcal.vision.frames import ImageArray
 
 Point = tuple[float, float]
+Corners = tuple[Point, Point, Point, Point]
+"""Four corners: top-left, top-right, bottom-right, bottom-left."""
 
 MIN_BOARD_FRACTION = 0.12
 """A candidate smaller than this share of the frame is not a board."""
+
+MIN_MANUAL_FRACTION = 0.01
+"""Hand-picked corners enclosing less than this share of the frame are a mis-click."""
 
 
 class RegionSource(StrEnum):
@@ -34,7 +42,7 @@ class RegionSource(StrEnum):
 class BoardRegion:
     """The board's four corners in frame pixels: top-left, top-right, bottom-right, bottom-left."""
 
-    corners: tuple[Point, Point, Point, Point]
+    corners: Corners
     source: RegionSource
 
     @classmethod
@@ -45,6 +53,17 @@ class BoardRegion:
             corners=((x, y), (x + w, y), (x + w, y + h), (x, y + h)),
             source=RegionSource.MANUAL,
         )
+
+    @classmethod
+    def from_fractions(cls, corners: Corners, width: int, height: int) -> BoardRegion:
+        """A hand-picked region from corners given as fractions (0-1) of a frame's size."""
+        tl, tr, br, bl = ((x * width, y * height) for x, y in corners)
+        return cls(corners=(tl, tr, br, bl), source=RegionSource.MANUAL)
+
+    def to_fractions(self, width: int, height: int) -> Corners:
+        """The corners as fractions of a ``width x height`` frame (see :meth:`from_fractions`)."""
+        tl, tr, br, bl = ((x / width, y / height) for x, y in self.corners)
+        return (tl, tr, br, bl)
 
     @classmethod
     def full_frame(cls, width: int, height: int) -> BoardRegion:
@@ -75,7 +94,7 @@ class BoardRegion:
         return width, max(1, round(width * board_h / board_w))
 
 
-def order_corners(points: npt.NDArray[np.floating]) -> tuple[Point, Point, Point, Point]:
+def order_corners(points: npt.NDArray[np.floating]) -> Corners:
     """Order four points as top-left, top-right, bottom-right, bottom-left."""
     pts = np.asarray(points, dtype=np.float64).reshape(4, 2)
     sums = pts.sum(axis=1)
@@ -90,6 +109,42 @@ def order_corners(points: npt.NDArray[np.floating]) -> tuple[Point, Point, Point
         (float(br[0]), float(br[1])),
         (float(bl[0]), float(bl[1])),
     )
+
+
+def check_manual_corners(corners: Corners) -> str | None:
+    """Why four hand-picked corners (fractions of the frame) can't be a board, or ``None``.
+
+    The corners must be inside the frame, go top-left, top-right, bottom-right, bottom-left
+    (clockwise on screen), form a convex quadrilateral and enclose at least
+    :data:`MIN_MANUAL_FRACTION` of it.
+    """
+    pts = np.array(corners, dtype=np.float64)
+    if pts.shape != (4, 2) or not np.all(np.isfinite(pts)):
+        return "expected four (x, y) corners"
+    if np.any(pts < 0.0) or np.any(pts > 1.0):
+        return "every corner must be inside the photo"
+    sides = [pts[(i + 1) % 4] - pts[i] for i in range(4)]
+    crosses = [
+        float(sides[i][0] * sides[(i + 1) % 4][1] - sides[i][1] * sides[(i + 1) % 4][0])
+        for i in range(4)
+    ]
+    # Top-left, top-right, bottom-right, bottom-left turns clockwise on screen (y points down).
+    if not all(c > 0 for c in crosses):
+        return (
+            "the corners must go top-left, top-right, bottom-right, bottom-left and form a "
+            "convex shape (no crossed or folded sides)"
+        )
+    area = 0.5 * abs(
+        sum(pts[i, 0] * pts[(i + 1) % 4, 1] - pts[(i + 1) % 4, 0] * pts[i, 1] for i in range(4))
+    )
+    if area < MIN_MANUAL_FRACTION:
+        return f"the outline covers only {area:.1%} of the photo; that looks like a mis-click"
+    return None
+
+
+def format_corners(corners: Corners) -> str:
+    """``WBCAL_BOARD_CORNERS`` text: eight comma-separated fractions, x then y per corner."""
+    return ",".join(f"{v:.4f}" for point in corners for v in point)
 
 
 def _to_quad(contour: npt.NDArray[np.int32]) -> npt.NDArray[np.floating] | None:
@@ -157,9 +212,18 @@ def find_board(image: ImageArray) -> BoardRegion | None:
 
 
 def resolve_region(
-    image: ImageArray, manual_crop: tuple[int, int, int, int] | None = None
+    image: ImageArray,
+    manual_crop: tuple[int, int, int, int] | None = None,
+    manual_corners: Corners | None = None,
 ) -> BoardRegion:
-    """Pick the board region: the manual crop if set, else detection, else the whole frame."""
+    """Pick the board region.
+
+    In order: the hand-picked corners (``WBCAL_BOARD_CORNERS``), the manual crop
+    (``WBCAL_BOARD_CROP``), detection, and finally the whole frame.
+    """
+    if manual_corners is not None:
+        height, width = image.shape[:2]
+        return BoardRegion.from_fractions(manual_corners, width, height)
     if manual_crop is not None:
         return BoardRegion.from_crop(manual_crop)
     found = find_board(image)

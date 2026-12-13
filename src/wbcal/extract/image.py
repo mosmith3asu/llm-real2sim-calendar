@@ -18,7 +18,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-from wbcal.vision.board import RegionSource, resolve_region, warp_board
+from wbcal.vision.board import Corners, RegionSource, resolve_region, warp_board
 from wbcal.vision.filters import ImageFilters, apply_filters
 from wbcal.vision.frames import ImageArray
 
@@ -57,20 +57,23 @@ def prepare_image(
     image: ImageArray | Path,
     *,
     crop: tuple[int, int, int, int] | None = None,
+    corners: Corners | None = None,
     find_board: bool = True,
     max_long_edge: int = MAX_LONG_EDGE,
     filters: ImageFilters | None = None,
 ) -> BoardImage:
     """Turn a camera frame (BGR array) or photo file into a :class:`BoardImage`.
 
-    ``crop`` is the manual ``WBCAL_BOARD_CROP``. With ``find_board=False`` the whole frame is sent.
+    ``corners`` are the hand-picked ``WBCAL_BOARD_CORNERS`` (fractions of the frame) and win over
+    ``crop``, the manual ``WBCAL_BOARD_CROP``. With ``find_board=False`` and neither set, the
+    whole frame is sent.
     ``filters`` are applied to the working-size image; ``None`` or all-off leaves it untouched,
     so the bytes (and the hash recorded fixtures are keyed on) do not change.
     """
     frame = load_photo(image) if isinstance(image, Path) else image
     cropped = False
-    if crop is not None or find_board:
-        region = resolve_region(frame, crop)
+    if corners is not None or crop is not None or find_board:
+        region = resolve_region(frame, crop, corners)
         if region.source is not RegionSource.FULL_FRAME:
             _, _, w, _ = region.bounding_crop()
             frame = warp_board(frame, region, max(w, 1))

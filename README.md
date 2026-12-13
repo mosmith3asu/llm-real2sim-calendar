@@ -102,7 +102,7 @@ in from `wbcal report --days 7`):
 - [Behaviour spec](docs/spec.md)
 - [Implementation plan](docs/implementation-plan.md)
 - [How the board is read (flowchart)](docs/extraction.md)
-- [Computer vision and synthetic boards](docs/vision.md)
+- [Computer vision and synthetic boards](docs/vision.md) (pick the board corners by hand with `wbcal board select`)
 - [Image filters tuned for Haiku](docs/image-filters.md) (`wbcal filters tune`)
 - [Recording the technical demo video](docs/demo-video.md) (`wbcal demo`)
 - [Tooling research](docs/research/tooling.md)

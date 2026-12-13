@@ -192,7 +192,9 @@ def tune(
         mode=TierMode.FAST_ONLY,
         run_id=bind_run_id(),
     )
-    reader = FastTierReader(extractor, cap, crop=settings.board_crop)
+    reader = FastTierReader(
+        extractor, cap, crop=settings.board_crop, corners=settings.board_corners
+    )
     count = 0
     best_tagged: list[int] = []
 
@@ -297,7 +299,9 @@ def preview(
         filters: ImageFilters = load_filters(path)
     except FilterFileError as exc:
         raise _fail(str(exc)) from exc
-    image = prepare_image(photo, crop=settings.board_crop, filters=filters)
+    image = prepare_image(
+        photo, crop=settings.board_crop, corners=settings.board_corners, filters=filters
+    )
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(image.data)
     typer.echo(f"Wrote {out} ({image.width}x{image.height}), filters: {filters.describe()}.")

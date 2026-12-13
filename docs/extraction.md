@@ -44,8 +44,9 @@ flowchart TD
 
 ### 1. Preprocess (code)
 - Apply EXIF orientation, then crop to the board region. The region is found automatically as the
-  largest bright quadrilateral in the frame (the whiteboard), with an optional fixed crop
-  set once with `wbcal calibrate` if auto-detection struggles in your room. No markers.
+  largest bright quadrilateral in the frame (the whiteboard). If auto-detection struggles in
+  your room, click the board's four corners once with `wbcal board select` (or set a fixed
+  crop with `wbcal calibrate`); those then replace detection. No markers.
 - Resize so the long edge fits the API's image limit. Keep colour: colour is information
   (different people often use different markers).
 - Apply the tuned image filters, if any (glare flattening, white balance, local contrast,

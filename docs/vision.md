@@ -8,6 +8,7 @@ and free; nothing calls Claude or Google.
 ```bash
 uv run wbcal synth --out /tmp/boards --count 10                 # seeded board photos + truth.json
 uv run wbcal calibrate photo.jpg --out preview.jpg              # find the board, suggest a crop
+uv run wbcal board select [photo.jpg]                           # click the board's corners by hand
 uv run wbcal scene tests/data/scenarios/add_event.yaml --out scene.mp4
 uv run wbcal detect --source scene.mp4 --out debug.mp4          # decision for every frame
 uv run wbcal tune --source tests/data/scenarios/two_edits.yaml  # calls vs. misses per preset
@@ -41,8 +42,45 @@ with the true corners).
 When the wall is as bright as the board, the bright blob runs off the photo's edges. Cropping
 to it could cut writing off, so detection gives up and the **whole frame** is used instead. The
 sample photo in `tests/data/real/` is like this (white board on a white wall). To crop anyway,
-set `WBCAL_BOARD_CROP=x,y,w,h` and check it with `wbcal calibrate photo.jpg --crop x,y,w,h
---out preview.jpg`.
+pick the corners by hand (below), or set an axis-aligned `WBCAL_BOARD_CROP=x,y,w,h` and check it
+with `wbcal calibrate photo.jpg --crop x,y,w,h --out preview.jpg`.
+
+### Picking the corners by hand
+
+When automatic finding outlines the wrong thing (or gives up), click the calendar's four corners
+once and every later read uses them:
+
+```bash
+wbcal board select              # takes a photo with the configured camera (rotated as mounted)
+wbcal board select board.jpg    # or use a photo, e.g. from `wbcal capture board.jpg`
+```
+
+The command serves a small page and prints its URL, such as `http://192.168.1.20:8765/Xy.../`.
+Open it in a browser on any computer on the same network, click the four corners in any order
+(drag a dot to adjust it; a magnifier follows the pointer), and press **Save corners**. The
+outline starts from the saved corners, or from automatic finding if it found something.
+
+- **Headless Pi over SSH.** The page is how the Pi is reached without a display. If your laptop
+  can't reach the Pi's address directly, forward the port: `ssh -L 8765:localhost:8765 pi@raspberrypi`
+  and open `http://localhost:8765/<token>/`. `--host 127.0.0.1` keeps the page off the network.
+- **No browser at all.** Read the corners off the photo in any image viewer and pass them in
+  pixels, top-left, top-right, bottom-right, bottom-left:
+  `wbcal board select board.jpg --corners 120,80,1650,95,1600,1010,140,1000`.
+- **The camera is busy.** The running service holds the camera, so either pass a photo or stop
+  the service first (`sudo systemctl stop wbcal`).
+
+Outline the **whole calendar**, including the month names and any header row, since Claude
+needs them to place dates. The command saves `WBCAL_BOARD_CORNERS` in `.env` (eight fractions of
+the frame, so a later change of `WBCAL_CAMERA_SIZE` keeps them valid) and writes
+`<state dir>/board_preview.jpg`: the photo with the outline beside the straightened crop that
+Claude will read. Restart the service (`sudo systemctl restart wbcal`) to pick the corners up.
+
+From then on the hand-picked corners replace automatic finding everywhere: the change
+detector's region in `wbcal run`, the perspective warp before each Claude read, and `detect`,
+`tune`, `extract`, `run --once` and `filters`. They win over `WBCAL_BOARD_CROP`. Until
+`board select` is run the setting is blank and nothing changes. `wbcal board show [photo.jpg]`
+says which region is in use and writes the check image; `wbcal board clear` goes back to
+automatic finding. If the camera or board moves, run `board select` again.
 
 ## Change detection
 

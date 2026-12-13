@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wbcal: pick the board corners</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+  header { padding: 10px 14px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+           border-bottom: 1px solid #8884; }
+  header p { margin: 0; flex: 1 1 320px; }
+  button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid #8888;
+           background: transparent; cursor: pointer; }
+  button.primary { background: #1a7f37; color: white; border-color: #1a7f37; }
+  button:disabled { opacity: 0.45; cursor: default; }
+  #stage { flex: 1; position: relative; overflow: hidden; }
+  canvas#view { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair;
+                touch-action: none; }
+  canvas#loupe { position: absolute; right: 12px; bottom: 12px; width: 180px; height: 180px;
+                 border: 2px solid #1a7f37; border-radius: 8px; background: #000;
+                 pointer-events: none; display: none; }
+  #msg { min-height: 1.3em; }
+  #msg.error { color: #cf222e; }
+  #msg.done { color: #1a7f37; font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <p id="help">Click the four corners of the calendar, in any order. Drag a dot to adjust it.
+     <kbd>Z</kbd> undoes the last dot, <kbd>R</kbd> starts over.</p>
+  <button id="undo">Undo</button>
+  <button id="reset">Start over</button>
+  <button id="cancel">Cancel</button>
+  <button id="save" class="primary" disabled>Save corners</button>
+  <span id="msg"></span>
+</header>
+<div id="stage">
+  <canvas id="view"></canvas>
+  <canvas id="loupe" width="180" height="180"></canvas>
+</div>
+<script>
+const CONFIG = __CONFIG__;
+const view = document.getElementById("view");
+const ctx = view.getContext("2d");
+const loupe = document.getElementById("loupe");
+const lctx = loupe.getContext("2d");
+const msg = document.getElementById("msg");
+const saveBtn = document.getElementById("save");
+const photo = new Image();
+let points = (CONFIG.initial || []).map(([x, y]) => ({ x, y }));  // fractions of the photo
+let fit = { s: 1, ox: 0, oy: 0, w: 1, h: 1 };
+let dragging = -1;
+let pointer = null;
+let finished = false;
+
+function layout() {
+  const dpr = window.devicePixelRatio || 1;
+  const rect = view.getBoundingClientRect();
+  view.width = Math.round(rect.width * dpr);
+  view.height = Math.round(rect.height * dpr);
+  const s = Math.min(view.width / photo.width, view.height / photo.height) * 0.96;
+  fit = { s, w: photo.width * s, h: photo.height * s,
+          ox: (view.width - photo.width * s) / 2, oy: (view.height - photo.height * s) / 2 };
+  draw();
+}
+
+function toCanvas(p) { return { x: fit.ox + p.x * fit.w, y: fit.oy + p.y * fit.h }; }
+
+function fromEvent(ev) {
+  const rect = view.getBoundingClientRect();
+  const dpr = view.width / rect.width;
+  const cx = (ev.clientX - rect.left) * dpr, cy = (ev.clientY - rect.top) * dpr;
+  return { x: Math.min(1, Math.max(0, (cx - fit.ox) / fit.w)),
+           y: Math.min(1, Math.max(0, (cy - fit.oy) / fit.h)), cx, cy };
+}
+
+// Order like the server does: top-left has the smallest x+y, bottom-right the largest, etc.
+function ordered(pts) {
+  if (pts.length !== 4) return pts;
+  const by = (f) => pts.slice().sort((a, b) => f(a) - f(b));
+  const sum = by((p) => p.x * CONFIG.width + p.y * CONFIG.height);
+  const diff = by((p) => p.y * CONFIG.height - p.x * CONFIG.width);
+  return [sum[0], diff[0], sum[3], diff[3]];
+}
+
+function draw() {
+  ctx.clearRect(0, 0, view.width, view.height);
+  ctx.drawImage(photo, fit.ox, fit.oy, fit.w, fit.h);
+  const r = Math.max(6, view.width / 220);
+  const shape = ordered(points).map(toCanvas);
+  if (shape.length >= 2) {
+    ctx.beginPath();
+    shape.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+    if (shape.length === 4) ctx.closePath();
+    ctx.lineWidth = r / 2;
+    ctx.strokeStyle = "#2da44e";
+    ctx.stroke();
+    if (shape.length === 4) { ctx.fillStyle = "rgba(45,164,78,0.12)"; ctx.fill(); }
+  }
+  const labels = points.length === 4 ? ["TL", "TR", "BR", "BL"] : null;
+  const order = labels ? ordered(points) : points;
+  order.forEach((p, i) => {
+    const c = toCanvas(p);
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, r, 0, 2 * Math.PI);
+    ctx.fillStyle = "#2da44e"; ctx.fill();
+    ctx.lineWidth = 2; ctx.strokeStyle = "white"; ctx.stroke();
+    ctx.font = `${Math.round(r * 2.2)}px system-ui`;
+    ctx.fillStyle = "#2da44e";
+    ctx.fillText(labels ? labels[i] : String(i + 1), c.x + r * 1.5, c.y - r * 1.5);
+  });
+  saveBtn.disabled = points.length !== 4 || finished;
+  drawLoupe();
+}
+
+function drawLoupe() {
+  if (!pointer || finished) { loupe.style.display = "none"; return; }
+  loupe.style.display = "block";
+  // Keep the loupe away from the pointer so it never hides the corner being clicked.
+  const right = pointer.x > 0.5;
+  loupe.style.left = right ? "12px" : "auto";
+  loupe.style.right = right ? "auto" : "12px";
+  const zoom = 4, half = loupe.width / (2 * zoom);
+  const px = pointer.x * photo.width, py = pointer.y * photo.height;
+  lctx.imageSmoothingEnabled = false;
+  lctx.clearRect(0, 0, loupe.width, loupe.height);
+  lctx.drawImage(photo, px - half, py - half, 2 * half, 2 * half, 0, 0, loupe.width, loupe.height);
+  lctx.strokeStyle = "#ff3b30"; lctx.lineWidth = 1;
+  lctx.beginPath();
+  lctx.moveTo(loupe.width / 2, 0); lctx.lineTo(loupe.width / 2, loupe.height);
+  lctx.moveTo(0, loupe.height / 2); lctx.lineTo(loupe.width, loupe.height / 2);
+  lctx.stroke();
+}
+
+function nearest(ev) {
+  const r = Math.max(6, view.width / 220) * 2.5;
+  let best = -1, bestD = r;
+  points.forEach((p, i) => {
+    const c = toCanvas(p);
+    const d = Math.hypot(c.x - ev.cx, c.y - ev.cy);
+    if (d < bestD) { best = i; bestD = d; }
+  });
+  return best;
+}
+
+function say(text, kind = "") { msg.textContent = text; msg.className = kind; }
+
+view.addEventListener("pointerdown", (e) => {
+  if (finished) return;
+  const p = fromEvent(e);
+  const hit = nearest(p);
+  if (hit >= 0) dragging = hit;
+  else if (points.length < 4) { points.push({ x: p.x, y: p.y }); dragging = points.length - 1; }
+  view.setPointerCapture(e.pointerId);
+  pointer = p; say(""); draw();
+});
+view.addEventListener("pointermove", (e) => {
+  pointer = fromEvent(e);
+  if (dragging >= 0) { points[dragging] = { x: pointer.x, y: pointer.y }; }
+  draw();
+});
+view.addEventListener("pointerup", () => { dragging = -1; draw(); });
+view.addEventListener("pointerleave", () => { pointer = null; draw(); });
+
+function undo() { if (!finished) { points.pop(); say(""); draw(); } }
+function reset() { if (!finished) { points = []; say(""); draw(); } }
+document.getElementById("undo").onclick = undo;
+document.getElementById("reset").onclick = reset;
+document.addEventListener("keydown", (e) => {
+  if (e.key === "z" || e.key === "Z") undo();
+  if (e.key === "r" || e.key === "R") reset();
+});
+
+async function post(path, body) {
+  const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify(body) });
+  return [res.ok, await res.json()];
+}
+
+saveBtn.onclick = async () => {
+  try {
+    const [ok, data] = await post("corners", { corners: points.map((p) => [p.x, p.y]) });
+    if (!ok) { say(data.error || "Those corners were refused.", "error"); return; }
+    finished = true; pointer = null; draw();
+    say("Saved. You can close this tab; the terminal shows what happens next.", "done");
+  } catch (err) { say("The terminal stopped answering: " + err, "error"); }
+};
+document.getElementById("cancel").onclick = async () => {
+  try { await post("cancel", {}); } catch (err) { /* the server may already be gone */ }
+  finished = true; pointer = null; draw();
+  say("Cancelled; nothing was changed. You can close this tab.", "done");
+};
+
+photo.onload = layout;
+photo.src = "photo.jpg";
+window.addEventListener("resize", layout);
+</script>
+</body>
+</html>

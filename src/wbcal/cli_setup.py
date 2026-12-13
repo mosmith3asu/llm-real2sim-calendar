@@ -591,7 +591,12 @@ def _run(
         try:
             if once is not None:
                 typer.echo(f"Reading {once}; syncing to {label}.")
-                image = prepare_image(once, crop=settings.board_crop, filters=image_filters)
+                image = prepare_image(
+                    once,
+                    crop=settings.board_crop,
+                    corners=settings.board_corners,
+                    filters=image_filters,
+                )
                 result = pipeline.read(image, clock().date())
                 _print_result("photo", result, dry, wrote)
                 return
@@ -611,7 +616,9 @@ def _run(
         params = params_from_settings(settings)
 
         def make_detector(frame: Frame) -> ChangeDetector:
-            return ChangeDetector(params, resolve_region(frame.image, settings.board_crop))
+            return ChangeDetector(
+                params, resolve_region(frame.image, settings.board_crop, settings.board_corners)
+            )
 
         def maintenance(now: dt.datetime) -> None:
             prune_images(settings.images_dir, settings.keep_images_days, now)

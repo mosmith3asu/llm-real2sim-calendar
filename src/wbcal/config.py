@@ -19,6 +19,9 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
 Autofocus = Literal["once", "continuous", "off"]
 LogFormat = Literal["console", "json"]
+BoardCorners = tuple[
+    tuple[float, float], tuple[float, float], tuple[float, float], tuple[float, float]
+]
 
 
 class Sensitivity(StrEnum):
@@ -116,6 +119,13 @@ class Settings(BaseSettings):
     board_crop: tuple[int, int, int, int] | None = Field(
         default=None, description="Fixed board crop (x, y, w, h) in pixels."
     )
+    # NoDecode: read as eight comma-separated numbers, not JSON (see the validator below).
+    board_corners: Annotated[BoardCorners | None, NoDecode] = Field(
+        default=None,
+        description="Hand-picked board corners from `wbcal board select`: top-left, "
+        "top-right, bottom-right, bottom-left, each x,y as a fraction (0-1) of the frame. "
+        "Blank: find the board automatically. Wins over WBCAL_BOARD_CROP.",
+    )
     camera_fps: float = Field(default=2.0, gt=0.0, le=30.0)
     # NoDecode: read as "WIDTHxHEIGHT" text, not JSON (see the validator below).
     camera_size: Annotated[tuple[int, int] | None, NoDecode] = Field(
@@ -212,6 +222,23 @@ class Settings(BaseSettings):
                 msg = "board crop width and height must be positive"
                 raise ValueError(msg)
             return (x, y, w, h)
+        return value
+
+    @field_validator("board_corners", mode="before")
+    @classmethod
+    def _parse_board_corners(cls, value: object) -> object:
+        if isinstance(value, str):
+            try:
+                numbers = [float(p) for p in value.split(",")]
+            except ValueError:
+                numbers = []
+            if len(numbers) != 8 or not all(0.0 <= n <= 1.0 for n in numbers):
+                msg = (
+                    "expected eight comma-separated fractions between 0 and 1 "
+                    f"(x,y for four corners), got {value!r}; run `wbcal board select`"
+                )
+                raise ValueError(msg)
+            return tuple((numbers[i], numbers[i + 1]) for i in range(0, 8, 2))
         return value
 
     @field_validator("camera_rotate")

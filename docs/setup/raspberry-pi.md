@@ -132,8 +132,16 @@ copy the token, or sign in on the Pi through an SSH port forward
 
 Copy `board.jpg` and `preview.jpg` to your PC to look at them. With a webcam, `capture` logs
 `camera_opened` with the size the webcam really gives; if it is less than you asked for, it
-also logs `camera_size_adjusted` (see [Troubleshooting](#troubleshooting)). If the board isn't found, set `WBCAL_BOARD_CROP`
-as `calibrate` explains. To pick a sensitivity, record a few minutes in which you make two or
+also logs `camera_size_adjusted` (see [Troubleshooting](#troubleshooting)). If the outline in
+`preview.jpg` is wrong or missing, click the board's four corners yourself:
+
+```bash
+.venv/bin/wbcal board select board.jpg   # prints a URL; open it in your laptop's browser
+```
+
+It works over SSH with no display on the Pi: the page is served from the Pi, and the corners
+are saved as `WBCAL_BOARD_CORNERS` in `.env` and used for every read from then on (details and
+the `ssh -L` route in [vision.md](../vision.md#picking-the-corners-by-hand)). To pick a sensitivity, record a few minutes in which you make two or
 three small edits, noting the second you finish each one, then compare the presets (free, no
 Claude calls):
 

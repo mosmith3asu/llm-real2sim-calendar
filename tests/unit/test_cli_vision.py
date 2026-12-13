@@ -58,7 +58,7 @@ def test_calibrate_sample_photo_falls_back(tmp_path: Path) -> None:
     result = runner.invoke(app, ["calibrate", str(SAMPLE)])
     assert result.exit_code == 0, result.output
     assert "No board found" in result.output
-    assert "--crop" in result.output
+    assert "wbcal board select" in result.output
 
 
 def test_calibrate_manual_crop(tmp_path: Path) -> None:

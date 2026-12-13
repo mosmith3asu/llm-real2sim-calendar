@@ -36,6 +36,7 @@ from wbcal.extract.request import ClaudeRequest
 from wbcal.extract.transport import Transport, TransportResult
 from wbcal.log import get_logger
 from wbcal.rules import Tag
+from wbcal.vision.board import Corners
 from wbcal.vision.filters import ImageFilters
 from wbcal.vision.frames import ImageArray
 
@@ -197,6 +198,7 @@ class FastTierReader:
         cap: QueryCapTransport,
         *,
         crop: tuple[int, int, int, int] | None = None,
+        corners: Corners | None = None,
         find_board: bool = True,
     ) -> None:
         if extractor.mode is not TierMode.FAST_ONLY:
@@ -205,6 +207,7 @@ class FastTierReader:
         self.extractor = extractor
         self.cap = cap
         self.crop = crop
+        self.corners = corners
         self.find_board = find_board
 
     @property
@@ -217,7 +220,11 @@ class FastTierReader:
 
     def read(self, photo: TuningPhoto, filters: ImageFilters) -> PhotoRead:
         image = prepare_image(
-            photo.image, crop=self.crop, find_board=self.find_board, filters=filters
+            photo.image,
+            crop=self.crop,
+            corners=self.corners,
+            find_board=self.find_board,
+            filters=filters,
         )
         try:
             extraction = self.extractor.extract(image, photo.today)

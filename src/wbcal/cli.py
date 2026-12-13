@@ -151,8 +151,7 @@ def calibrate(
     if region is None:
         typer.echo(
             "No board found: it may blend into the wall behind it. The whole frame will be used.\n"
-            "To crop by hand, read x,y,w,h off the photo in any image viewer and check it with\n"
-            f"  wbcal calibrate {image} --crop x,y,w,h --out preview.jpg"
+            f"To outline it by hand, click its four corners with: wbcal board select {image}"
         )
         region = BoardRegion.full_frame(width, height)
     else:
@@ -230,7 +229,7 @@ def detect(
     try:
         for frame in src.frames():
             if detector is None:
-                region = resolve_region(frame.image, settings.board_crop)
+                region = resolve_region(frame.image, settings.board_crop, settings.board_corners)
                 detector = ChangeDetector(params, region)
                 typer.echo(f"Board region: {region.source.value}; params: {replace(params)}")
             decision = detector.update(frame)
@@ -301,7 +300,7 @@ def tune(
         results = replay(
             src.frames(),
             preset_table(),
-            lambda img: resolve_region(img, settings.board_crop),
+            lambda img: resolve_region(img, settings.board_crop, settings.board_corners),
             edit_times,
         )
     except FrameSourceError as exc:
@@ -436,7 +435,9 @@ def extract(
     day = dt.date.fromisoformat(today) if today else dt.datetime.now(settings.tz).date()
     filters = _load_image_filters(settings.image_filters_path) if use_filters else None
     try:
-        image = prepare_image(photo, crop=settings.board_crop, filters=filters)
+        image = prepare_image(
+            photo, crop=settings.board_crop, corners=settings.board_corners, filters=filters
+        )
         if image.filters:
             typer.echo(f"Image filters: {image.filters}", err=as_json)
         result = extractor.extract(image, day)
@@ -900,11 +901,13 @@ def simulate(
 
 # ---------------------------------------------------------------- Phase 5: setup and the live loop
 
+from wbcal.cli_board import register as _register_board_commands  # noqa: E402
 from wbcal.cli_filters import register as _register_filter_commands  # noqa: E402
 from wbcal.cli_setup import register as _register_setup_commands  # noqa: E402
 
 _register_setup_commands(app)
 _register_filter_commands(app)
+_register_board_commands(app)
 
 
 # ---------------------------------------------------------------- demo video material

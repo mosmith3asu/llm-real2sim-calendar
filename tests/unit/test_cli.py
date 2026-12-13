@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -42,7 +43,12 @@ def test_doctor_fails_on_invalid_settings(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_doctor_all_ok(monkeypatch: pytest.MonkeyPatch) -> None:
-    Path(".env").write_text("WBCAL_CALENDAR_BACKEND=memory\n")
+    # A signed-in Google setup (files only; doctor without --online makes no API call).
+    Path(".env").write_text("WBCAL_CALENDAR_ID=abc@group.calendar.google.com\n")
+    Path("secrets").mkdir()
+    Path("secrets/credentials.json").write_text('{"installed": {"client_id": "x"}}')
+    scope = "https://www.googleapis.com/auth/calendar.app.created"
+    Path("secrets/token.json").write_text(json.dumps({"scopes": [scope]}))
     # A video source: a webcam would be looked for in /dev, which CI machines don't have.
     monkeypatch.setenv("WBCAL_FRAME_SOURCE", "video")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-real")

@@ -142,8 +142,10 @@ def check_google(settings: Settings) -> list[Check]:
         return [
             Check(
                 "google calendar",
-                Status.OK,
-                f"skipped (WBCAL_CALENDAR_BACKEND={settings.calendar_backend.value})",
+                Status.WARN,
+                f"WBCAL_CALENDAR_BACKEND={settings.calendar_backend.value}: events are kept in "
+                "memory on this machine and never reach Google Calendar",
+                hint="For a real sync, set WBCAL_CALENDAR_BACKEND=google (or remove the line).",
             )
         ]
     from wbcal.calendar.google_auth import GoogleAuthError, check_client_secrets, missing_scopes

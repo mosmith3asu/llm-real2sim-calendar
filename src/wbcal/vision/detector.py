@@ -124,7 +124,7 @@ class Decision:
     occluded_area: float
     still_for: float
     board: ImageArray
-    """The rectified board crop in colour; this is what gets sent to Claude on a fire."""
+    """The rectified board crop in colour at the working width (Claude gets ``full_board``)."""
     change_mask: npt.NDArray[np.uint8]
     """255 where the board differs from the last frame sent to Claude."""
 
@@ -210,6 +210,17 @@ class ChangeDetector:
                 dtype=np.uint8,
             )
         return warp_board(image, self.region, WORK_WIDTH)
+
+    def full_board(self, image: ImageArray) -> ImageArray:
+        """The board at the camera's resolution, for Claude (``crop`` is the small working copy).
+
+        The same region as the detector uses, warped at its own pixel width instead of
+        ``WORK_WIDTH``; with no region the whole frame. ``prepare_image`` then caps the size.
+        """
+        if self.region is None:
+            return image
+        _, _, width, _ = self.region.bounding_crop()
+        return warp_board(image, self.region, max(width, 1))
 
     def _grow_kernel(self) -> npt.NDArray[np.uint8]:
         if self._grow is None:

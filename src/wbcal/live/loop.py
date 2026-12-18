@@ -59,7 +59,8 @@ class Trigger(StrEnum):
 
 @dataclass
 class _Queued:
-    board: ImageArray
+    frame: ImageArray
+    """The camera frame at full resolution; the board is cut from it when the reading starts."""
     trigger: Trigger
     attempts: int = 0
 
@@ -163,13 +164,13 @@ class LiveLoop:
         self._maintain(now)
         if decision.fire:
             # A change replaces any queued reading: the new photo shows everything.
-            self._queued = _Queued(decision.board, Trigger.CHANGE)
+            self._queued = _Queued(frame.image, Trigger.CHANGE)
             self._not_before = None
         elif decision.reason is Reason.NO_CHANGE:
             if self._queued is not None:
-                self._queued.board = decision.board
+                self._queued.frame = frame.image
             elif self._daily_due(now):
-                self._queued = _Queued(decision.board, Trigger.DAILY)
+                self._queued = _Queued(frame.image, Trigger.DAILY)
         if self._queued is not None and self._may_read(now):
             self._read(self._queued, now)
 
@@ -202,7 +203,9 @@ class LiveLoop:
     def _read(self, queued: _Queued, now: dt.datetime) -> None:
         queued.attempts += 1
         self.stats.reads += 1
-        image = prepare_image(queued.board, find_board=False, filters=self.config.image_filters)
+        # The detector works on a small copy; Claude gets the board at the camera's resolution.
+        board = queued.frame if self._detector is None else self._detector.full_board(queued.frame)
+        image = prepare_image(board, find_board=False, filters=self.config.image_filters)
         log.info(
             "board_read",
             trigger=queued.trigger.value,
@@ -233,7 +236,7 @@ class LiveLoop:
             self._daily_done = now.date()
         if result.outcome is Outcome.HELD and queued.trigger is not Trigger.CONFIRM:
             # S5: read again (a fresh frame, after the pacing gap) to confirm or drop the plan.
-            self._queued = _Queued(queued.board, Trigger.CONFIRM)
+            self._queued = _Queued(queued.frame, Trigger.CONFIRM)
         else:
             self._queued = None
         self._not_before = None

@@ -48,7 +48,7 @@ from wbcal.pipeline.state import RunResult
 from wbcal.rules import ReadContext, render_reading
 from wbcal.vision.detector import Reason
 from wbcal.vision.filters import ImageFilters
-from wbcal.vision.frames import Frame, FrameSourceError
+from wbcal.vision.frames import Frame, FrameSourceError, ImageArray
 
 START = dt.datetime(2026, 11, 5, 9, 0, tzinfo=TZ)
 
@@ -86,6 +86,9 @@ class ScriptedDetector:
         board = np.full((40, 60, 3), frame.index % 250, dtype=np.uint8)
         return FakeDecision(self.script[frame.index], board)
 
+    def full_board(self, image: ImageArray) -> ImageArray:
+        return image
+
 
 class Frames:
     def __init__(self, count: int, fail_after: int | None = None) -> None:
@@ -96,7 +99,8 @@ class Frames:
         for i in range(self.count):
             if self.fail_after is not None and i >= self.fail_after:
                 raise FrameSourceError("camera unplugged")
-            yield Frame(image=np.zeros((4, 4, 3), dtype=np.uint8), timestamp=float(i), index=i)
+            image = np.full((40, 60, 3), i % 250, dtype=np.uint8)
+            yield Frame(image=image, timestamp=float(i), index=i)
 
 
 def extractor(answer: WhiteboardReading | str = "good", clock: Clock | None = None,
@@ -434,3 +438,46 @@ def test_the_heartbeat_carries_the_health_state(tmp_path: Path) -> None:
         loop.health.failure("camera: gone")
     loop._write_status()
     assert loop.heartbeat.state == "down"
+
+
+class BigFrames:
+    """Still frames from a 1600x1200 camera, a dark grid line drawn so the board isn't blank."""
+
+    def __init__(self, count: int) -> None:
+        self.count = count
+
+    def frames(self) -> Iterator[Frame]:
+        image = np.full((1200, 1600, 3), 230, dtype=np.uint8)
+        image[600:604, 100:1500] = 20
+        for i in range(self.count):
+            yield Frame(image=image.copy(), timestamp=float(i), index=i)
+
+
+def test_claude_gets_the_board_at_camera_resolution_not_the_detector_copy() -> None:
+    """The detector works on a 640-px copy; reading that copy lost detail on dense boards."""
+    from wbcal.vision.board import BoardRegion
+    from wbcal.vision.detector import WORK_WIDTH, ChangeDetector, DetectorParams
+
+    clock = Clock()
+    pipeline = Pipeline(
+        extractor("good", clock),
+        InMemoryCalendarBackend(),
+        PipelineConfig(rules=RULES, confirm_deletes_above=2),
+        InMemorySaver(),
+    )
+    params = DetectorParams(pixel_threshold=25, min_changed_area=0.001, stable_seconds=2)
+    loop = LiveLoop(
+        lambda: BigFrames(6),
+        lambda frame: ChangeDetector(params, BoardRegion.from_crop((100, 100, 1400, 1000))),
+        pipeline,
+        HealthMonitor(InMemoryCalendarBackend(), clock),
+        LoopConfig(daily_read_time=None, reconnect_seconds=0),
+        clock=clock,
+        sleep=lambda s: None,
+    )
+    stats = loop.run()
+    assert stats.reads == 1
+    transport = pipeline.extractor.transport  # type: ignore[attr-defined]
+    image = transport.requests[0].image
+    assert image.width > WORK_WIDTH
+    assert (image.width, image.height) == (1400, 1000)

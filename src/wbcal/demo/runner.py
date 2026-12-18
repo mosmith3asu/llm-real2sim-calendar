@@ -224,7 +224,7 @@ class Demo:
     ) -> bool:
         """Run ``wbcal <args>``; returns True on success and records a failure otherwise.
 
-        ``env=False`` for the few commands that read no settings (``calibrate``).
+        ``env=False`` for the few commands that read no settings (``calibrate``, ``plot-cost``).
         """
         settings_file = self.demo_env if demo_env else self.options.env_file
         extra = ["--env-file", str(settings_file)] if env else []
@@ -369,11 +369,18 @@ class Demo:
             return None
         self.note(2, photo, "Photo from the camera as mounted")
         preview = folder / "board_outline.jpg"
-        self.wb(
-            ["calibrate", str(photo), "--out", str(preview)], folder / "calibrate.txt", env=False
-        )
-        self.note(2, preview, "The board region the detector uses, outlined")
-        self.note(2, folder / "calibrate.txt", "wbcal calibrate output (suggested crop)")
+        if self.settings.board_corners is not None or self.settings.board_crop is not None:
+            # Hand-picked corners or a fixed crop replace automatic finding everywhere else, so
+            # outline what the detector and Claude actually use (`calibrate` only auto-finds).
+            log = folder / "board_show.txt"
+            self.wb(["board", "show", str(photo), "--out", str(preview)], log)
+            self.note(2, preview, "The board region the detector uses (hand-picked), outlined")
+            self.note(2, log, "wbcal board show output (which region reads use)")
+        else:
+            log = folder / "calibrate.txt"
+            self.wb(["calibrate", str(photo), "--out", str(preview)], log, env=False)
+            self.note(2, preview, "The board region the detector uses, outlined")
+            self.note(2, log, "wbcal calibrate output (suggested crop)")
         return photo
 
     def baseline(self, photo: Path) -> None:

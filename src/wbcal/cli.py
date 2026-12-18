@@ -478,7 +478,11 @@ def overlay(
     out: Annotated[Path, typer.Option("--out", help="Image to write (.png or .jpg).")],
     grid: Annotated[
         str | None,
-        typer.Option("--grid", help="Where the grid sits in the photo, x,y,w,h (default: all)."),
+        typer.Option(
+            "--grid",
+            help="Where the grid sits in the photo, x,y,w,h, as equal cells "
+            "(default: find the board's ruled lines, else the whole photo).",
+        ),
     ] = None,
     fast: Annotated[
         bool, typer.Option("--fast", help="Draw the fast tier's reading from an escalated trace.")
@@ -500,6 +504,7 @@ def overlay(
     from wbcal.extract.image import load_photo
     from wbcal.extract.trace import load_reading
     from wbcal.rules import ReadContext, RuleConfig, render_reading
+    from wbcal.vision.gridlines import find_grid_lines
     from wbcal.vision.overlay import GridBox, draw_reading
 
     settings = load_settings(env_file)
@@ -532,11 +537,20 @@ def overlay(
     )
     box = _parse_crop(grid)
     photo = load_photo(image)
+    rows, cols = chosen.layout.rows, chosen.layout.columns
+    lines = None if box else find_grid_lines(photo, rows, cols)
+    if box:
+        where = f"equal cells in --grid {grid}"
+    elif lines is not None:
+        where = "on the board's ruled lines (found at --grid {},{},{},{})".format(*lines.box)
+    else:
+        where = "as equal cells over the whole photo (no ruled lines found; pass --grid x,y,w,h)"
     picture = draw_reading(
         photo,
         chosen,
         rendered,
         grid_box=GridBox(*box) if box else None,
+        lines=lines,
         caption=label,
     )
     if trace is not None:
@@ -550,13 +564,14 @@ def overlay(
             source_size=trace.image_size,
             photo_size=(photo.shape[1], photo.shape[0]),
             grid_box=GridBox(*box) if box else None,
+            lines=lines,
         )
     if not cv2.imwrite(str(out), picture):
         typer.echo(f"error: could not write {out} (use .png or .jpg)", err=True)
         raise typer.Exit(code=1)
     typer.echo(
         f"Overlay written to {out}: {len(rendered.events)} events, "
-        f"{len(rendered.skipped)} not synced, grid {chosen.layout.rows}x{chosen.layout.columns}."
+        f"{len(rendered.skipped)} not synced, grid {rows}x{cols} drawn {where}."
     )
 
 

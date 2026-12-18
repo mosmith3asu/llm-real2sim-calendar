@@ -1,8 +1,9 @@
 """Draw a reading on top of the board photo it came from (``wbcal overlay``).
 
-The contract places dates and events by grid cell (row, column), not by pixel, so the grid is
-drawn as equal cells over the board, or over ``grid_box`` when the grid does not fill the photo
-(a title band, a margin). It is an illustration of what Claude read, not a measurement.
+The contract places dates and events by grid cell (row, column), not by pixel. ``wbcal overlay``
+finds the board's ruled lines (:mod:`wbcal.vision.gridlines`) and draws each cell on them; when
+none are found, or ``--grid`` is given, the cells are equal over ``grid_box`` (default: the whole
+photo). It is an illustration of what Claude read, not a measurement.
 
 Colours follow the tags the rules give each item: green for clear, amber for ``[?]``, red for
 ``[!]`` and grey for items that are not synced (holiday labels, crossed out, outside the window).
@@ -18,6 +19,7 @@ import numpy as np
 from wbcal.contract import CellRef, WhiteboardReading
 from wbcal.rules import RenderedReading, Tag
 from wbcal.vision.frames import ImageArray
+from wbcal.vision.gridlines import GridLines
 
 # BGR
 Colour = tuple[int, int, int]
@@ -44,11 +46,19 @@ class GridBox:
     h: int
 
 
-def _cell_rect(box: GridBox, rows: int, cols: int, cell: CellRef) -> tuple[int, int, int, int]:
-    cw, ch = box.w / cols, box.h / rows
-    x0 = round(box.x + (cell.column - 1) * cw)
-    y0 = round(box.y + (cell.row - 1) * ch)
-    return x0, y0, round(x0 + cw), round(y0 + ch)
+def _grid(
+    lines: GridLines | None, box: GridBox | None, size: tuple[int, int], rows: int, cols: int
+) -> GridLines:
+    """The found ``lines`` if they match the reading's grid, else equal cells over ``box``."""
+    if lines is not None and (lines.rows, lines.columns) == (rows, cols):
+        return lines
+    w, h = size
+    b = box or GridBox(0, 0, w, h)
+    return GridLines.even(b.x, b.y, b.w, b.h, rows, cols)
+
+
+def _cell_rect(grid: GridLines, cell: CellRef) -> tuple[int, int, int, int]:
+    return grid.cell(cell.row, cell.column)
 
 
 def _put(img: ImageArray, text: str, org: tuple[int, int], scale: float, colour: Colour) -> None:
@@ -69,15 +79,20 @@ def draw_reading(
     rendered: RenderedReading,
     *,
     grid_box: GridBox | None = None,
+    lines: GridLines | None = None,
     caption: str = "",
 ) -> ImageArray:
-    """``image`` with the grid, the resolved dates and each event drawn on it, plus a legend."""
+    """``image`` with the grid, the resolved dates and each event drawn on it, plus a legend.
+
+    ``lines`` (found ruled lines) win over ``grid_box`` when they have the reading's rows and
+    columns.
+    """
     h, w = image.shape[:2]
-    box = grid_box or GridBox(0, 0, w, h)
     rows, cols = reading.layout.rows, reading.layout.columns
+    grid = _grid(lines, grid_box, (w, h), rows, cols)
     canvas = image.copy()
     fill = image.copy()
-    cell_h = box.h / rows
+    cell_h = grid.box[3] / rows
     scale = max(0.35, min(1.2, cell_h / 120))
     line = int(28 * scale) + 4
 
@@ -97,7 +112,7 @@ def draw_reading(
 
     for index in range(len(reading.events)):
         for cell in cells_of(index):
-            x0, y0, x1, y1 = _cell_rect(box, rows, cols, cell)
+            x0, y0, x1, y1 = _cell_rect(grid, cell)
             cv2.rectangle(fill, (x0, y0), (x1, y1), tags.get(index, SKIPPED), -1)
     canvas = np.asarray(cv2.addWeighted(fill, 0.25, canvas, 0.75, 0), dtype=np.uint8)
     # Labels go on top of the tint so they stay sharp; several items in a cell stack down.
@@ -106,22 +121,20 @@ def draw_reading(
         cells = cells_of(index)
         if not cells:
             continue
-        x0, y0, x1, _ = _cell_rect(box, rows, cols, cells[0])
+        x0, y0, x1, _ = _cell_rect(grid, cells[0])
         slot = stacked.get((cells[0].row, cells[0].column), 0)
         stacked[(cells[0].row, cells[0].column)] = slot + 1
         label = _fit_text(titles.get(index, event.title), x1 - x0 - 8, scale)
         _put(canvas, label, (x0 + 4, y0 + line * (slot + 2)), scale, tags.get(index, SKIPPED))
 
-    for r in range(rows + 1):
-        y = round(box.y + r * box.h / rows)
-        cv2.line(canvas, (box.x, y), (box.x + box.w, y), GRID, 1, cv2.LINE_AA)
-    for c in range(cols + 1):
-        x = round(box.x + c * box.w / cols)
-        cv2.line(canvas, (x, box.y), (x, box.y + box.h), GRID, 1, cv2.LINE_AA)
+    for y in grid.ys:
+        cv2.line(canvas, (grid.xs[0], y), (grid.xs[-1], y), GRID, 1, cv2.LINE_AA)
+    for x in grid.xs:
+        cv2.line(canvas, (x, grid.ys[0]), (x, grid.ys[-1]), GRID, 1, cv2.LINE_AA)
     for anchor in reading.anchors:
         if anchor.row > rows or anchor.column > cols:
             continue
-        x0, y0, _, _ = _cell_rect(box, rows, cols, CellRef(row=anchor.row, column=anchor.column))
+        x0, y0, _, _ = _cell_rect(grid, CellRef(row=anchor.row, column=anchor.column))
         _put(canvas, anchor.date.strftime("%m-%d"), (x0 + 4, y0 + line), scale, GRID)
 
     return _with_legend(canvas, reading, rendered, caption)
@@ -167,6 +180,7 @@ def draw_region_escalation(
     source_size: tuple[int, int],
     photo_size: tuple[int, int],
     grid_box: GridBox | None = None,
+    lines: GridLines | None = None,
 ) -> ImageArray:
     """Mark a region escalation on an overlay from :func:`draw_reading`.
 
@@ -177,13 +191,13 @@ def draw_region_escalation(
     """
     pw, ph = photo_size
     canvas = picture.copy()
-    box = grid_box or GridBox(0, 0, pw, ph)
     rows, cols = reading.layout.rows, reading.layout.columns
+    grid = _grid(lines, grid_box, (pw, ph), rows, cols)
     thickness = max(2, round(ph / 300))
     for row, col in cells:
         if row > rows or col > cols:
             continue
-        x0, y0, x1, y1 = _cell_rect(box, rows, cols, CellRef(row=row, column=col))
+        x0, y0, x1, y1 = _cell_rect(grid, CellRef(row=row, column=col))
         cv2.rectangle(canvas, (x0, y0), (x1, y1), REGION, thickness + 1, cv2.LINE_AA)
     panel_rows = canvas.shape[0]
     if crop_box is None:

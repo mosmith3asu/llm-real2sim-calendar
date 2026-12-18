@@ -100,6 +100,23 @@ Measured on the scenarios: a new word or short event covers about 0.3-0.5% of th
 sticky note 0.6%, erasing a short event 0.3-0.4%, a single digit 0.08%; noise, people and
 lighting leave 0%.
 
+The detector works on a copy warped to 640 px wide. Claude gets the same region cut from the
+camera frame at full resolution (`ChangeDetector.full_board`), capped at 1568 px by
+`prepare_image`.
+
+## Grid lines for overlays
+
+`wbcal overlay` draws a reading's cells on the photo Claude read. The reading places items by
+cell, not pixel, so `wbcal.vision.gridlines.find_grid_lines` looks for the ruled lines: dark ink
+against the local background, long straight runs kept by a morphological open (handwriting
+drops out), and a profile of how much of each pixel row and column is ruled line. Knowing the
+reading's rows and columns, it picks the evenly spaced set of lines that lands on the most
+peaks, so a weekday header band or a month-label strip is not taken for a cell, then snaps each
+line to its peak. A missing outer line (a border at the photo edge) is extrapolated. It finds the
+grid on all 50 checked-in synthetic photos after the corner warp. With too few lines it returns
+`None` and the overlay uses equal cells (or `--grid`). Only drawings use it; nothing that
+reaches the calendar does.
+
 ## Synthetic boards
 
 `wbcal synth` draws a board from a seed: monthly, rolling multi-month, one- or two-week grids,

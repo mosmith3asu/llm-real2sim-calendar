@@ -49,7 +49,7 @@ A whole run costs about $2 of Claude calls. The index lists what the collected r
 | `--seconds N` | Length of each take |
 | `--takes DIR` | Reprocess takes recorded earlier (a previous run's `takes/`) without filming |
 | `--segment N` | Only this video segment (repeatable) |
-| `--grid x,y,w,h` | Where the grid sits in the photo Claude read, so overlays line up |
+| `--grid x,y,w,h` | Where the grid sits in the photo Claude read, as equal cells; only needed when the overlay can't find the board's ruled lines |
 | `--offline` | Skip every step that calls Claude or Google |
 | `-y`, `--yes` | Take the default answer to every question (the wipe take stays off) |
 
@@ -95,4 +95,8 @@ Each is a normal command you can also run by hand.
 | `wbcal run --source <folder> --interval 0.5` | Replay recorded frames at the camera's frame rate |
 
 The overlay places items by grid cell, not by pixel (the contract has no pixel positions), so
-it is an illustration of what Claude read. Pass `--grid` when the grid does not fill the photo.
+it is an illustration of what Claude read. It finds the board's ruled lines and draws each cell
+on them, so a weekday header, a month-label strip or rows of slightly different heights still
+line up; its output line says where it found the grid. When no ruled lines are found (a board
+drawn without lines, heavy glare) it falls back to equal cells over the whole photo: pass
+`--grid x,y,w,h` then.

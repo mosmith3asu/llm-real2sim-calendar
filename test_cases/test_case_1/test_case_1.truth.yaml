@@ -1,0 +1,41 @@
+# Test case 1: ground truth confirmed by the board's owner on 2026-12-18.
+# Same format as tests/data/real/*.truth.yaml (see test_cases/README.md).
+# The photo was taken with the Pi's USB webcam, already rotated upright, no crop.
+board: Rolling Sunday-first grid, 1 Nov 2026 to 9 Jan 2027, labels NOVEMBER / DECEMBER
+# Every date shown on the board (the expected date anchors), and the "today" the eval sends.
+first_date: 2026-11-01
+last_date: 2027-01-09
+today: 2026-12-18
+events:
+  - {date: 2026-11-01, title: "Backpacking"}
+  - {date: 2026-11-02, title: "Get swaggy costumes for BDAY"}
+  - {date: 2026-11-04, title: "Zoolights Preview"}
+  - {date: 2026-11-06, title: "Scott Bday", start_time: "19:00"}
+  - {date: 2026-11-07, title: "Mud run"}
+  - {date: 2026-11-11, title: "Baby Shower Planning"}
+  - {date: 2026-11-11, title: "Veteran's Day", holiday_label: true}
+  - {date: 2026-11-14, title: "Rehersal"}
+  - {date: 2026-11-14, end_date: 2026-11-15, title: "Josh Wedding"}
+  - {date: 2026-11-18, title: "Dissertation due"}
+  - {date: 2026-11-20, title: "Indy Vet", start_time: "13:30"}
+  - {date: 2026-11-20, title: "Order Brennan Present"}
+  - {date: 2026-11-21, title: "Bedroom Slat Pannels"}
+  - {date: 2026-11-26, title: "Thanks Giving"}
+  - {date: 2026-11-29, title: "Baby Shower"}
+  - {date: 2026-12-05, end_date: 2026-12-06, title: "Prescott Tree Lighting"}
+  - {date: 2026-12-11, title: "Botanical garden lights"}
+  - {date: 2026-12-12, title: "Bren Party"}
+  - {date: 2026-12-13, title: "Host the gals"}
+  - {date: 2026-12-20, title: "Brennan Bday"}
+  - {date: 2026-12-21, title: "Doctor", start_time: "15:00"}
+  - {date: 2026-12-23, title: "Oliver BDAY"}
+  - {date: 2026-12-23, title: "Lunch", start_time: "11:00"}
+  - {date: 2026-12-24, title: "Natasha Family? Christmas"}
+  - {date: 2026-12-24, title: "Christmas Eve", holiday_label: true}
+  - {date: 2026-12-25, title: "Christmas Day", holiday_label: true}
+  - {date: 2026-12-25, end_date: 2026-12-27, title: "In San Diego"}
+  - {date: 2026-12-29, title: "Imp. family dinner"}
+  - {date: 2026-12-30, title: "Lunch", start_time: "11:00"}
+  - {date: 2027-01-01, title: "Travis BDAY"}
+  - {date: 2027-01-02, title: "EOY Party?"}
+  - {date: 2027-01-09, title: "Bedroom headboard + tables"}

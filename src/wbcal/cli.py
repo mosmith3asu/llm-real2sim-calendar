@@ -721,6 +721,180 @@ def eval_(
         raise typer.Exit(code=1)
 
 
+DEFAULT_TEST_CASES = Path("test_cases")
+
+
+@app.command(name="eval-grid")
+def eval_grid(
+    case: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--case",
+            help="Test case folder or eval dataset (repeatable). Default: every test case "
+            "under test_cases/.",
+        ),
+    ] = None,
+    model: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--model", help="First-read models (repeatable). Default: Haiku, Sonnet, Opus."
+        ),
+    ] = None,
+    effort: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--effort", help="First-read efforts (repeatable). Default: low, medium, high."
+        ),
+    ] = None,
+    strategy: Annotated[
+        str,
+        typer.Option("--strategy", help="Escalation strategy: model (default), effort or region."),
+    ] = "model",
+    fixtures: Annotated[
+        Path, typer.Option("--fixtures", help="Recorded responses folder.")
+    ] = DEFAULT_FIXTURES,
+    record: Annotated[
+        bool,
+        typer.Option("--record", help="Call Claude for requests not yet recorded (costs money)."),
+    ] = False,
+    rerecord: Annotated[
+        bool, typer.Option("--rerecord", help="With --record, replace existing recordings.")
+    ] = False,
+    repeat: Annotated[int, typer.Option("--repeat", min=1, help="Reads per board per cell.")] = 1,
+    max_cost: Annotated[
+        float,
+        typer.Option("--max-cost", min=0.0, help="Stop recording past this many dollars."),
+    ] = 3.0,
+    report_dir: Annotated[
+        Path | None,
+        typer.Option("--report-dir", help="Write the matrices here (.md, .csv, .json)."),
+    ] = None,
+    plots: Annotated[
+        Path | None,
+        typer.Option("--plots", file_okay=False, help="Write accuracy and cost heatmaps here."),
+    ] = None,
+    filters_file: Annotated[
+        Path | None,
+        typer.Option("--filters", exists=True, dir_okay=False, help="Apply these image filters."),
+    ] = None,
+    env_file: Annotated[Path, typer.Option("--env-file")] = Path(".env"),
+) -> None:
+    """Accuracy and cost of every model x effort first read, with default escalation.
+
+    Prints two 3x3 matrices (rows: Haiku, Sonnet, Opus; columns: low, medium, high effort). The
+    first read uses the cell's model and effort; escalation uses the strong tier from settings.
+    Replays recordings unless --record is given.
+    """
+    from typing import cast
+
+    from wbcal.budget import BudgetLedger, Limits, cost_of
+    from wbcal.config import Effort, EscalationStrategy
+    from wbcal.evals.cases import load_cases
+    from wbcal.evals.grid import (
+        GRID_EFFORTS,
+        GRID_MODELS,
+        GridCell,
+        render_grid,
+        run_grid,
+        write_grid,
+        write_grid_plots,
+    )
+    from wbcal.extract import ExtractorConfig
+    from wbcal.extract.claude import ESTIMATE_USAGE
+    from wbcal.extract.transport import (
+        FixtureStore,
+        RecordingTransport,
+        ReplayTransport,
+        SDKTransport,
+        Transport,
+    )
+    from wbcal.log import bind_run_id, configure_logging
+    from wbcal.rules import RuleConfig
+
+    configure_logging(level="WARNING")
+    if rerecord and not record:
+        typer.echo("error: --rerecord needs --record", err=True)
+        raise typer.Exit(code=2)
+    efforts = tuple(effort or GRID_EFFORTS)
+    valid = ("low", "medium", "high", "xhigh", "max")
+    if bad := [e for e in efforts if e not in valid]:
+        typer.echo(f"error: unknown effort {', '.join(bad)} (use {', '.join(valid)})", err=True)
+        raise typer.Exit(code=2)
+    try:
+        escalation = EscalationStrategy(strategy)
+    except ValueError:
+        typer.echo("error: --strategy must be model, effort or region", err=True)
+        raise typer.Exit(code=2) from None
+    models = tuple(model or GRID_MODELS)
+    settings = load_settings(env_file)
+    client: Anthropic | None = None
+    if record:
+        settings, client = _client(env_file)
+    rules = RuleConfig.from_settings(settings)
+    config = ExtractorConfig.from_settings(settings)
+    roots = list(case or [DEFAULT_TEST_CASES])
+    missing = [str(root) for root in roots if not root.exists()]
+    if missing:
+        typer.echo(f"error: test case not found: {', '.join(missing)}", err=True)
+        raise typer.Exit(code=2)
+    cases = load_cases(roots, rules)
+    if not cases:
+        typer.echo("error: no test cases found", err=True)
+        raise typer.Exit(code=1)
+    filters = _load_image_filters(filters_file) if filters_file is not None else None
+    store = FixtureStore(fixtures / config.prompt_version)
+    run_id = bind_run_id()
+    ledger = None
+    transport: Transport = ReplayTransport(store)
+    if client is not None:
+        ledger = BudgetLedger(
+            settings.budget_ledger_path, Limits(monthly_budget_usd=settings.monthly_budget_usd)
+        )
+        transport = RecordingTransport(SDKTransport(client), store, overwrite=rerecord)
+        first_reads = sum(cost_of(ESTIMATE_USAGE, m) for m in models) * len(efforts)
+        typer.echo(
+            f"Recording up to {len(models) * len(efforts)} cells x {len(cases) * repeat} "
+            f"read(s); rough first-read estimate ${first_reads * len(cases) * repeat:.2f} "
+            f"plus escalations, capped at ${max_cost:.2f}."
+        )
+
+    def progress(cell: GridCell) -> None:
+        t = cell.totals
+        typer.echo(
+            f"  {cell.model:<20} {cell.effort:<7} F1 {t.f1:.3f}  "
+            f"${cell.cost_per_board:.4f}/board  escalated {cell.escalated}/{len(cell.read)}"
+            + (f"  ({cell.failed} failed)" if cell.failed else ""),
+            err=True,
+        )
+
+    grid = run_grid(
+        cases,
+        transport,
+        config,
+        rules,
+        models=models,
+        efforts=cast("tuple[Effort, ...]", efforts),
+        strategy=escalation,
+        ledger=ledger,
+        repeat=repeat,
+        max_cost_usd=max_cost if record else None,
+        live=record,
+        run_id=run_id,
+        filters=filters,
+        on_cell=progress,
+    )
+    typer.echo(render_grid(grid))
+    if report_dir is not None:
+        for path in write_grid(grid, report_dir):
+            typer.echo(f"Written {path}")
+    if plots is not None:
+        for path in write_grid_plots(grid, plots):
+            typer.echo(f"Chart written to {path}")
+    if all(not c.read for c in grid.cells):
+        typer.echo("No board was read. Record responses with `wbcal eval-grid --record`.", err=True)
+        raise typer.Exit(code=1)
+
+
 def _write_eval_plots(run: EvalRun, folder: Path) -> list[Path]:
     import cv2
 

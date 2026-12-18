@@ -15,6 +15,12 @@ step tries the next setting on top of the best so far and keeps it only if it re
 changes nothing, no tagged events are left, or the query budget runs out. The budget is a hard
 cap on Claude calls, enforced by :class:`QueryCapTransport`, so the user's number is never
 exceeded.
+
+**Against a test case** (``wbcal filters tune --test-case test_cases/test_case_1``) the photo comes
+with hand-labelled truth, so the objective becomes accuracy instead: the fewest *errors* (missed
+plus extra events, matched with the eval's fuzzy title match, :mod:`wbcal.evals.metrics`). Ties
+go to fewer tags, then to fewer filters. The event-count guard is not needed there (hiding
+writing shows up as missed events); the read and alignment guards still apply.
 """
 
 from __future__ import annotations
@@ -24,9 +30,9 @@ import json
 import math
 import statistics
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from wbcal.budget import LedgerEntry, TokenUsage, cost_of
 from wbcal.extract.base import ExtractionError, TierMode
@@ -39,6 +45,12 @@ from wbcal.rules import Tag
 from wbcal.vision.board import Corners
 from wbcal.vision.filters import ImageFilters
 from wbcal.vision.frames import ImageArray
+
+if TYPE_CHECKING:
+    from wbcal.evals.cases import EvalCase
+
+Objective = Literal["tags", "accuracy"]
+"""``tags``: fewest [?]/[!] tags (no truth needed). ``accuracy``: fewest errors against truth."""
 
 log = get_logger(__name__)
 
@@ -161,6 +173,8 @@ class TuningPhoto:
     name: str
     image: ImageArray
     today: dt.date
+    truth: EvalCase | None = None
+    """Hand-labelled events for this photo (a test case); the reads are then scored."""
 
 
 @dataclass(frozen=True)
@@ -173,6 +187,16 @@ class PhotoRead:
     alignment_ok: bool = True
     cost_usd: float = 0.0
     error: str | None = None
+    correct: int = 0
+    """Events matching the truth (only when the photo has truth)."""
+    extra: int = 0
+    """Events read that are not in the truth."""
+    missed: int = 0
+    """Truth events the read did not find."""
+
+    @property
+    def errors(self) -> int:
+        return self.extra + self.missed
 
 
 class PhotoReader(Protocol):
@@ -233,12 +257,25 @@ class FastTierReader:
             return PhotoRead(photo.name, cost_usd=cost, error=str(exc))
         rendered = extraction.rendered
         tagged = sum(1 for e in rendered.events if e.tag is not Tag.CLEAR)
-        return PhotoRead(
+        read = PhotoRead(
             photo.name,
             tagged=tagged,
             events=len(rendered.events),
             alignment_ok=extraction.alignment.ok,
             cost_usd=extraction.cost_usd,
+        )
+        if photo.truth is None:
+            return read
+        from wbcal.evals.cases import EventView
+        from wbcal.evals.metrics import score_case
+
+        predicted = [EventView.of_desired(e) for e in rendered.events]
+        score = score_case(predicted, photo.truth.events, rendered.window, photo.truth.dates)
+        return replace(
+            read,
+            correct=score.true_positives,
+            extra=score.false_positives,
+            missed=score.false_negatives,
         )
 
 
@@ -272,6 +309,23 @@ class CandidateResult:
     def cost_usd(self) -> float:
         return sum(r.cost_usd for r in self.reads)
 
+    @property
+    def correct(self) -> int:
+        return sum(r.correct for r in self.reads)
+
+    @property
+    def errors_vs_truth(self) -> int:
+        """Missed plus extra events against the truth (0 when the photos have none)."""
+        return sum(r.errors for r in self.reads)
+
+    @property
+    def f1(self) -> float:
+        """Event F1 against the truth, the eval's headline accuracy number."""
+        extra = sum(r.extra for r in self.reads)
+        missed = sum(r.missed for r in self.reads)
+        found = 2 * self.correct
+        return found / (found + extra + missed) if found + extra + missed else 1.0
+
 
 @dataclass
 class TuningResult:
@@ -280,6 +334,7 @@ class TuningResult:
     tried: list[CandidateResult] = field(default_factory=list)
     queries_used: int = 0
     stopped_because: str = ""
+    objective: Objective = "tags"
 
     @property
     def chosen(self) -> ImageFilters:
@@ -292,8 +347,13 @@ class TuningResult:
 
     def summary(self) -> dict[str, Any]:
         """What goes into the saved file's ``tuning`` section."""
-        return {
-            "objective": "fewest fast-tier events tagged [?] or [!]",
+        accuracy = self.objective == "accuracy"
+        summary: dict[str, Any] = {
+            "objective": (
+                "fewest errors (missed + extra events) against the test case's truth"
+                if accuracy
+                else "fewest fast-tier events tagged [?] or [!]"
+            ),
             "baseline_tagged": self.baseline.tagged if self.baseline else None,
             "baseline_events": self.baseline.events if self.baseline else None,
             "best_tagged": self.best.tagged if self.best else None,
@@ -310,10 +370,19 @@ class TuningResult:
                     "errors": c.errors,
                     "misaligned": c.misaligned,
                     "complete": c.complete,
+                    **({"errors_vs_truth": c.errors_vs_truth, "f1": c.f1} if accuracy else {}),
                 }
                 for c in self.tried
             ],
         }
+        if accuracy:
+            summary.update(
+                baseline_f1=self.baseline.f1 if self.baseline else None,
+                best_f1=self.best.f1 if self.best else None,
+                baseline_errors=self.baseline.errors_vs_truth if self.baseline else None,
+                best_errors=self.best.errors_vs_truth if self.best else None,
+            )
+        return summary
 
 
 @dataclass(frozen=True)
@@ -323,6 +392,8 @@ class TuningOptions:
     min_gain: int = 1
     """Tags a setting must remove to replace the current best (reads are a little noisy)."""
     max_passes: int = 3
+    objective: Objective = "tags"
+    """``accuracy`` needs every photo to carry truth (a test case)."""
 
 
 def eligible(candidate: CandidateResult, baseline: CandidateResult, options: TuningOptions) -> bool:
@@ -331,11 +402,22 @@ def eligible(candidate: CandidateResult, baseline: CandidateResult, options: Tun
         return False
     if candidate.misaligned > baseline.misaligned:
         return False
+    if options.objective == "accuracy":
+        return True  # hiding writing already shows up as missed events
     return candidate.events >= math.ceil(options.min_event_ratio * baseline.events)
 
 
 def better(candidate: CandidateResult, current: CandidateResult, options: TuningOptions) -> bool:
     """Whether ``candidate`` should replace ``current`` as the best setting."""
+    if options.objective == "accuracy":
+        gain = current.errors_vs_truth - candidate.errors_vs_truth
+        if gain >= options.min_gain:
+            return True
+        if gain < 0 or candidate.errors_vs_truth != current.errors_vs_truth:
+            return False
+        if candidate.tagged != current.tagged:
+            return candidate.tagged < current.tagged
+        return len(candidate.filters.active()) < len(current.filters.active())
     gain = current.tagged - candidate.tagged
     if gain >= options.min_gain:
         return True
@@ -357,14 +439,17 @@ def tune_filters(
     on_candidate: ProgressHook | None = None,
     queries_used: Callable[[], int] | None = None,
 ) -> TuningResult:
-    """Search for the filter settings with the fewest fast-tier tags (see the module docstring)."""
+    """Search for the filter settings that do best on ``options.objective`` (module docstring)."""
     options = options or TuningOptions()
     if not photos:
         msg = "filter tuning needs at least one photo"
         raise ValueError(msg)
+    if options.objective == "accuracy" and any(p.truth is None for p in photos):
+        msg = "the accuracy objective needs ground truth for every photo (a test case)"
+        raise ValueError(msg)
     start_remaining = reader.remaining
     seen: dict[ImageFilters, CandidateResult] = {}
-    result = TuningResult(baseline=None, best=None)
+    result = TuningResult(baseline=None, best=None, objective=options.objective)
 
     def evaluate(filters: ImageFilters) -> CandidateResult | None:
         if filters in seen:
@@ -382,6 +467,7 @@ def tune_filters(
             tagged=candidate.tagged,
             events=candidate.events,
             errors=candidate.errors,
+            errors_vs_truth=candidate.errors_vs_truth,
             complete=candidate.complete,
         )
         if on_candidate is not None:
@@ -415,7 +501,9 @@ def tune_filters(
                 ):
                     result.best = candidate
                     improved = True
-                if result.best.tagged == 0:
+                if options.objective == "accuracy" and result.best.errors_vs_truth == 0:
+                    return finish("the reading matches the truth exactly")
+                if options.objective == "tags" and result.best.tagged == 0:
                     return finish("no tagged events are left")
         if not improved:
             return finish("a full pass found nothing better")

@@ -85,7 +85,7 @@ class FakeWbcal:
                 (target / "000000.jpg").write_bytes(tiny_image().data)
             else:
                 target.write_bytes(tiny_image().data)
-        elif command in {"calibrate", "overlay", "plot-cost"}:
+        elif command in {"calibrate", "overlay", "plot-cost", "board"}:
             Path(_option(args, "--out")).write_bytes(b"png")
         elif command == "detect":
             for name in ("--out", "--csv", "--plot"):
@@ -210,6 +210,29 @@ def test_failed_steps_are_listed_in_the_index(tmp_path: Path, env: Path) -> None
     text = demo.run().read_text()
     assert "## Problems" in text
     assert "calibrate" in text
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["WBCAL_BOARD_CORNERS=0.1,0.1,0.9,0.1,0.9,0.9,0.1,0.9", "WBCAL_BOARD_CROP=10,20,300,200"],
+)
+def test_board_preview_uses_the_manual_region(tmp_path: Path, env: Path, line: str) -> None:
+    env.write_text(env.read_text() + line + "\n")
+    demo, fake, _ = _demo(tmp_path, env, offline=True, segments=frozenset({2}))
+    demo.run()
+    commands = [c[2:] for c in fake.calls if c[0] == "py"]
+    assert not [c for c in commands if c[0] == "calibrate"]
+    show = next(c for c in commands if c[:2] == ["board", "show"])
+    assert "--env-file" in show
+    assert (tmp_path / "out" / "02-board-finding" / "board_outline.jpg").is_file()
+
+
+def test_board_preview_auto_finds_without_a_manual_region(tmp_path: Path, env: Path) -> None:
+    demo, fake, _ = _demo(tmp_path, env, offline=True, segments=frozenset({2}))
+    demo.run()
+    commands = {c[2] for c in fake.calls if c[0] == "py"}
+    assert "calibrate" in commands
+    assert "board" not in commands
 
 
 def test_request_summary_reads_a_trace(tmp_path: Path) -> None:

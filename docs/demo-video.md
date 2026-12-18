@@ -63,7 +63,8 @@ The replays use `.env.demo`, a git-ignored copy of `.env` with
 demo_materials/<date-time>/
   README.md               index of every file, by segment, and the Claude spend
   01-architecture/        mermaid diagrams from the docs, ADR list, library versions
-  02-board-finding/       camera photo, board outline (wbcal calibrate)
+  02-board-finding/       camera photo, board outline (wbcal board show when corners or a crop
+                          are set in .env, otherwise wbcal calibrate)
   03-change-detection/    per take: detector.mp4, detector.png, detector.csv, detect.txt; tune.txt
   04-extraction/          per reading: sent_to_claude.jpg, request.txt, reading.json, trace.json,
                           overlay.png (and overlay_fast.png when it escalated)

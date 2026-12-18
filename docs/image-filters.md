@@ -90,6 +90,24 @@ Readings are a little noisy, so a 1-tag difference on one photo is weak evidence
 (and the default `--min-gain 1` across all of them) give a more reliable choice than more
 passes on one photo.
 
+### Tuning against a test case
+
+A labelled test case (`test_cases/`, see its README) lets the search optimise for accuracy
+instead of for fewer tags:
+
+```bash
+wbcal filters tune --test-case test_cases/test_case_1 --max-queries 40
+```
+
+Each candidate line then also shows the event F1 against the case's ground truth and how many
+events were right and wrong. The objective becomes the fewest *errors* (missed plus extra
+events, matched the same way as `wbcal eval`: same start date, title close enough). Ties go to
+fewer tags, then fewer filters. The event-count guard is dropped (a filter that hides writing
+already shows up as missed events); the read and date-alignment guards stay. The photo is read
+the way `wbcal eval` reads it: no `WBCAL_BOARD_CROP` or `WBCAL_BOARD_CORNERS`, since those belong
+to your camera, not to the test photo. `--test-case` is repeatable, and replaces the photo
+arguments.
+
 ## Checking and changing the result
 
 ```bash

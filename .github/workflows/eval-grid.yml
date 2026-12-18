@@ -1,0 +1,52 @@
+# Manual model x effort grid on the labelled test cases (docs/evals/README.md). Spends API money
+# (about $0.50-1.00 per board for the full 3x3 grid), so it only runs when someone starts it
+# from the Actions tab. PR CI never runs this. --max-cost caps one run.
+name: eval-grid
+
+on:
+  workflow_dispatch:
+    inputs:
+      repeat:
+        description: "Reads per board per cell"
+        default: "1"
+        required: true
+      max_cost:
+        description: "Stop recording past this many dollars"
+        default: "3"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-live
+  cancel-in-progress: false
+
+jobs:
+  grid:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: eval-live   # holds the ANTHROPIC_API_KEY secret
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - run: uv sync --locked
+      - name: Record and score the grid
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          REPEAT: ${{ inputs.repeat }}
+          MAX_COST: ${{ inputs.max_cost }}
+        run: |
+          uv run wbcal eval-grid --record --repeat "$REPEAT" --max-cost "$MAX_COST" \
+            --report-dir docs/evals --plots docs/evals/plots
+      - name: Upload matrices and recordings
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-grid-${{ github.run_id }}
+          path: |
+            docs/evals/*-grid-*
+            docs/evals/plots/
+            tests/data/recorded/

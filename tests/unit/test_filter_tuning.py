@@ -11,7 +11,15 @@ import numpy as np
 import pytest
 
 from tests.conftest import REPO_ROOT
-from tests.extract_helpers import CONFIG, FAST, RULES, TODAY, good_reading, tiny_image
+from tests.extract_helpers import (
+    CONFIG,
+    FAST,
+    RULES,
+    TODAY,
+    good_reading,
+    tiny_image,
+    write_test_case,
+)
 from wbcal.budget import BudgetLedger, LedgerEntry, Limits, Purpose, TokenUsage, cost_of
 from wbcal.contract import Legibility, WhiteboardReading
 from wbcal.extract import ClaudeExtractor, TierMode
@@ -242,3 +250,74 @@ def test_the_checked_in_recordings_give_a_haiku_estimate() -> None:
     estimate = estimate_query_cost(FAST, fixtures=REPO_ROOT / "tests/data/recorded/extract_v2")
     assert "recorded eval reads" in estimate.source
     assert 0.0005 < estimate.usd_per_query < 0.02
+
+
+# ---------------------------------------------------------------- tuning against a test case
+
+
+@dataclass
+class TruthReader(FakeReader):
+    """Like FakeReader, plus ``(extra, missed)`` against the truth per filter setting."""
+
+    wrong: dict[str, tuple[int, int]] = field(default_factory=dict)
+
+    def read(self, photo: TuningPhoto, filters: ImageFilters) -> PhotoRead:
+        read = super().read(photo, filters)
+        extra, missed = self.wrong.get(filters.describe(), (1, 2))
+        return PhotoRead(
+            read.photo,
+            tagged=read.tagged,
+            events=read.events,
+            cost_usd=read.cost_usd,
+            error=read.error,
+            correct=10 - missed,
+            extra=extra,
+            missed=missed,
+        )
+
+
+def truth_photos(tmp_path: Path, n: int = 1) -> list[TuningPhoto]:
+    from wbcal.evals.cases import load_cases
+
+    case = load_cases([write_test_case(tmp_path / "tc", good_reading())], RULES)[0]
+    return [TuningPhoto(f"p{i}", p.image, TODAY, truth=case) for i, p in enumerate(photos(n))]
+
+
+ACCURACY = TuningOptions(objective="accuracy")
+
+
+def test_accuracy_tuning_keeps_the_filter_with_fewest_errors_not_fewest_tags(
+    tmp_path: Path,
+) -> None:
+    # CLAHE removes every tag but hides events; sharpening keeps the tags but reads more right.
+    reader = TruthReader(
+        score={"clahe=1.5": (0, 4), "sharpen=0.6": (3, 10)},
+        wrong={"clahe=1.5": (0, 6), "sharpen=0.6": (0, 0)},
+    )
+    result = tune_filters(truth_photos(tmp_path), reader, ACCURACY)
+    assert result.best is not None and result.best.filters.sharpen == 0.6
+    assert result.best.errors_vs_truth == 0 and result.best.f1 == 1.0
+    assert result.stopped_because == "the reading matches the truth exactly"
+    summary = result.summary()
+    assert summary["baseline_errors"] == 3 and summary["best_errors"] == 0
+    assert "truth" in summary["objective"]
+
+
+def test_accuracy_ties_go_to_fewer_tags(tmp_path: Path) -> None:
+    reader = TruthReader(score={"white_balance=on": (1, 10)})
+    result = tune_filters(truth_photos(tmp_path), reader, ACCURACY)
+    assert result.best is not None and result.best.filters.white_balance
+
+
+def test_accuracy_tuning_needs_truth_for_every_photo() -> None:
+    with pytest.raises(ValueError, match="ground truth"):
+        tune_filters(photos(1), FakeReader(), ACCURACY)
+
+
+def test_the_reader_scores_a_photo_against_its_truth(tmp_path: Path) -> None:
+    missing_one = good_reading().model_copy(update={"events": good_reading().events[:-1]})
+    scripted = ScriptedTransport(lambda r: fake_message(missing_one))
+    cap = QueryCapTransport(scripted, 5)
+    extractor = ClaudeExtractor(cap, CONFIG, RULES, mode=TierMode.FAST_ONLY)
+    read = FastTierReader(extractor, cap).read(truth_photos(tmp_path)[0], ImageFilters())
+    assert (read.correct, read.extra, read.missed) == (4, 0, 1)

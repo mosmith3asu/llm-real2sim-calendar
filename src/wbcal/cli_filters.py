@@ -9,8 +9,10 @@ from typing import TYPE_CHECKING, Annotated
 import typer
 
 from wbcal.config import Settings, load_settings
+from wbcal.rules import RuleConfig
 
 if TYPE_CHECKING:
+    from wbcal.evals.cases import EvalCase
     from wbcal.extract.filter_tuning import CandidateResult
     from wbcal.extract.transport import Transport
     from wbcal.vision.filters import ImageFilters
@@ -41,6 +43,19 @@ def _photo_files(paths: list[Path]) -> list[Path]:
     return files
 
 
+def _test_cases(paths: list[Path], rules: RuleConfig) -> list[EvalCase]:
+    from wbcal.evals.cases import load_cases
+
+    missing = [str(p) for p in paths if not p.exists()]
+    if missing:
+        raise _fail(f"no such test case: {', '.join(missing)}", code=2)
+    cases = load_cases(paths, rules)
+    real = [c for c in cases if c.kind == "real"]
+    if not real:
+        raise _fail("no test case found (a folder with <name>.jpg and <name>.truth.yaml)", code=2)
+    return real
+
+
 def _anthropic_transport(settings: Settings) -> Transport:
     """The real API. Tests replace this with a scripted transport."""
     from anthropic import Anthropic
@@ -59,7 +74,9 @@ def _check_credentials(settings: Settings) -> None:
         raise _fail(f"{check.detail}. {check.hint}", code=2)
 
 
-def _candidate_line(index: int, candidate: CandidateResult, best: bool) -> str:
+def _candidate_line(
+    index: int, candidate: CandidateResult, best: bool, *, scored: bool = False
+) -> str:
     status = ""
     if not candidate.complete:
         status = "  (budget ran out part-way; not used)"
@@ -67,8 +84,14 @@ def _candidate_line(index: int, candidate: CandidateResult, best: bool) -> str:
         status = f"  ({candidate.errors} photo(s) not read)"
     elif best:
         status = "  <- best so far"
+    accuracy = ""
+    if scored:
+        accuracy = (
+            f"F1 {candidate.f1:.3f} ({candidate.correct} right, "
+            f"{candidate.errors_vs_truth} wrong), "
+        )
     return (
-        f"  {index:>3}. {candidate.filters.describe():<48} "
+        f"  {index:>3}. {candidate.filters.describe():<48} {accuracy}"
         f"tagged {candidate.tagged:>3} of {candidate.events:>3} events, "
         f"${candidate.cost_usd:.4f}{status}"
     )
@@ -77,12 +100,21 @@ def _candidate_line(index: int, candidate: CandidateResult, best: bool) -> str:
 @filters_app.command("tune")
 def tune(
     photos: Annotated[
-        list[Path],
+        list[Path] | None,
         typer.Argument(
             help="Board photos from this camera (files or folders). Take them with "
-            "`wbcal capture board1.jpg`; 3-5 photos in different light work best."
+            "`wbcal capture board1.jpg`; 3-5 photos in different light work best. "
+            "Leave out with --test-case."
         ),
-    ],
+    ] = None,
+    test_case: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--test-case",
+            help="Tune on a labelled test case instead (e.g. test_cases/test_case_1, "
+            "repeatable): filters are chosen for accuracy against its ground truth.",
+        ),
+    ] = None,
     max_queries: Annotated[
         int | None,
         typer.Option(
@@ -117,7 +149,8 @@ def tune(
     """Choose image filters that cut Haiku's [?] and [!] tags. Calls Claude (costs money).
 
     Only the fast tier (Haiku, never escalated) reads during tuning. The result is saved and
-    applied to every image sent to Claude from then on.
+    applied to every image sent to Claude from then on. With --test-case the filters are chosen
+    for the fewest missed and extra events against the case's ground truth instead.
     """
     from wbcal.budget import BudgetLedger, Limits, Purpose
     from wbcal.extract import ClaudeExtractor, ExtractorConfig, TierMode
@@ -132,17 +165,24 @@ def tune(
     )
     from wbcal.extract.image import load_photo
     from wbcal.log import bind_run_id, configure_logging
-    from wbcal.rules import RuleConfig
     from wbcal.vision.filters import save_filters
 
     configure_logging(level="WARNING")
     settings = load_settings(env_file)
-    files = _photo_files(photos)
-    if not files:
-        raise _fail("no photos found (.jpg, .png)", code=2)
+    if bool(photos) == bool(test_case):
+        raise _fail("give board photos or --test-case, not both or neither", code=2)
+    rules = RuleConfig.from_settings(settings)
+    if test_case:
+        cases = _test_cases(test_case, rules)
+        files = [c.image for c in cases]
+        tuning_photos = [TuningPhoto(c.name, load_photo(c.image), c.today, truth=c) for c in cases]
+    else:
+        files = _photo_files(photos or [])
+        if not files:
+            raise _fail("no photos found (.jpg, .png)", code=2)
+        day = dt.date.fromisoformat(today) if today else dt.datetime.now(settings.tz).date()
+        tuning_photos = [TuningPhoto(p.name, load_photo(p), day) for p in files]
     _check_credentials(settings)
-    day = dt.date.fromisoformat(today) if today else dt.datetime.now(settings.tz).date()
-    tuning_photos = [TuningPhoto(p.name, load_photo(p), day) for p in files]
     target = out or settings.image_filters_path
     config = ExtractorConfig.from_settings(settings)
     ledger = BudgetLedger(
@@ -158,6 +198,12 @@ def tune(
     full_pass = (1 + candidates_per_pass()) * n
     left = ledger.remaining(dt.datetime.now(settings.tz))
     typer.echo(f"Tuning image filters for the fast tier only: {config.fast.model}.")
+    if test_case:
+        events = sum(len(p.truth.events) for p in tuning_photos if p.truth is not None)
+        typer.echo(
+            f"Objective: accuracy against {len(tuning_photos)} test case(s) "
+            f"({events} labelled events): fewest missed + extra events."
+        )
     typer.echo(
         f"Estimated cost per Claude query: ${estimate.usd_per_query:.4f}, {estimate.source}."
     )
@@ -186,14 +232,19 @@ def tune(
     extractor = ClaudeExtractor(
         cap,
         config,
-        RuleConfig.from_settings(settings),
+        rules,
         ledger=ledger,
         purpose=Purpose.TUNE,
         mode=TierMode.FAST_ONLY,
         run_id=bind_run_id(),
     )
-    reader = FastTierReader(
-        extractor, cap, crop=settings.board_crop, corners=settings.board_corners
+    # A test-case photo is read the way `wbcal eval` reads it: no camera crop or corners.
+    reader = (
+        FastTierReader(extractor, cap)
+        if test_case
+        else FastTierReader(
+            extractor, cap, crop=settings.board_crop, corners=settings.board_corners
+        )
     )
     count = 0
     best_tagged: list[int] = []
@@ -201,20 +252,26 @@ def tune(
     def show(candidate: CandidateResult) -> None:
         nonlocal count
         count += 1
+        # What "best so far" ranks by: tags, or errors against the truth for a test case.
+        key = candidate.errors_vs_truth if test_case else candidate.tagged
         is_best = (
             candidate.complete
             and not candidate.errors
-            and (not best_tagged or candidate.tagged < min(best_tagged))
+            and (not best_tagged or key < min(best_tagged))
         )
         if candidate.complete and not candidate.errors:
-            best_tagged.append(candidate.tagged)
-        typer.echo(_candidate_line(count, candidate, is_best))
+            best_tagged.append(key)
+        typer.echo(_candidate_line(count, candidate, is_best, scored=bool(test_case)))
 
     try:
         result = tune_filters(
             tuning_photos,
             reader,
-            TuningOptions(min_event_ratio=min_event_ratio, min_gain=min_gain),
+            TuningOptions(
+                min_event_ratio=min_event_ratio,
+                min_gain=min_gain,
+                objective="accuracy" if test_case else "tags",
+            ),
             on_candidate=show,
             queries_used=lambda: cap.used,
         )
@@ -229,14 +286,25 @@ def tune(
     if result.baseline is None or result.best is None:
         raise _fail("no usable baseline reading, so nothing was saved")
     chosen = result.chosen
-    if chosen.is_identity:
-        typer.echo(
-            f"No filter beat the plain image ({result.baseline.tagged} tagged); filters stay off."
-        )
+    base, best = result.baseline, result.best
+    if test_case:
+        if chosen.is_identity:
+            typer.echo(
+                f"No filter beat the plain image (F1 {base.f1:.3f}, "
+                f"{base.errors_vs_truth} wrong); filters stay off."
+            )
+        else:
+            typer.echo(
+                f"Best: {chosen.describe()}: F1 {best.f1:.3f}, {best.errors_vs_truth} wrong, "
+                f"{best.tagged} tagged (without filters: F1 {base.f1:.3f}, "
+                f"{base.errors_vs_truth} wrong, {base.tagged} tagged)."
+            )
+    elif chosen.is_identity:
+        typer.echo(f"No filter beat the plain image ({base.tagged} tagged); filters stay off.")
     else:
         typer.echo(
-            f"Best: {chosen.describe()}: {result.best.tagged} tagged events "
-            f"(without filters: {result.baseline.tagged})."
+            f"Best: {chosen.describe()}: {best.tagged} tagged events "
+            f"(without filters: {base.tagged})."
         )
     summary = result.summary()
     summary.update(
@@ -244,6 +312,7 @@ def tune(
         effort=config.fast.effort,
         prompt_version=config.prompt_version,
         photos=[p.name for p in tuning_photos],
+        test_cases=[str(p) for p in test_case or []],
         max_queries=max_queries,
     )
     save_filters(target, chosen, summary)

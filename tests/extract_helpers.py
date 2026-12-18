@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from pathlib import Path
 
 import numpy as np
 
@@ -62,3 +63,37 @@ def mostly_uncertain(r: WhiteboardReading) -> WhiteboardReading:
         for i, e in enumerate(r.events)
     ]
     return r.model_copy(update={"events": events})
+
+
+def write_test_case(folder: Path, r: WhiteboardReading, name: str = "case") -> Path:
+    """A test-case folder (``<name>.jpg`` + ``<name>.truth.yaml``) whose truth is ``r``."""
+    import cv2
+    import yaml
+
+    from wbcal.rules import ReadContext, render_reading
+
+    folder.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(5)
+    cv2.imwrite(str(folder / f"{name}.jpg"), rng.integers(0, 255, (90, 120, 3), dtype=np.uint8))
+    rendered = render_reading(r, RULES, ReadContext(model="truth", run_id=""))
+    events = []
+    for e in rendered.events:
+        f = e.fields
+        item: dict[str, object] = {
+            "date": f.start_date.isoformat(),
+            "title": f.title,
+            "end_date": f.last_date.isoformat(),
+        }
+        if isinstance(f.start, dt.datetime) and isinstance(f.end, dt.datetime):
+            item["start_time"] = f.start.strftime("%H:%M")
+            item["end_time"] = f.end.strftime("%H:%M")
+        events.append(item)
+    dates = sorted(a.date for a in r.anchors)
+    truth = {
+        "first_date": dates[0].isoformat(),
+        "last_date": dates[-1].isoformat(),
+        "today": TODAY.isoformat(),
+        "events": events,
+    }
+    (folder / f"{name}.truth.yaml").write_text(yaml.safe_dump(truth), encoding="utf-8")
+    return folder

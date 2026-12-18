@@ -132,3 +132,43 @@ def test_a_broken_filter_file_stops_extract_before_any_call(
     result = runner.invoke(app, ["extract", str(photo)])
     assert result.exit_code == 2
     assert "not a usable image filter file" in result.output
+
+
+def test_tune_against_a_test_case_scores_accuracy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.extract_helpers import write_test_case
+
+    case = write_test_case(tmp_path / "test_case_x", good_reading())
+
+    def respond(request: ClaudeRequest) -> object:
+        events = good_reading().events
+        reading = good_reading().model_copy(
+            update={"events": events if "sharpen" in request.image.filters else events[:-1]}
+        )
+        return fake_message(reading, model=request.model, input_tokens=1_000, output_tokens=2_000)
+
+    transport = ScriptedTransport(respond)  # type: ignore[arg-type]
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-not-real")
+    monkeypatch.setattr("wbcal.cli_filters._anthropic_transport", lambda settings: transport)
+    result = runner.invoke(
+        app, ["filters", "tune", "--test-case", str(case), "--max-queries", "20"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "Objective: accuracy against 1 test case(s) (5 labelled events)" in result.output
+    assert "F1 0.889 (4 right, 1 wrong)" in result.output
+    assert "Best: sharpen" in result.output
+    tuning = json.loads(Path("data/runtime/image_filters.json").read_text(encoding="utf-8"))[
+        "tuning"
+    ]
+    assert tuning["baseline_errors"] == 1 and tuning["best_errors"] == 0
+    assert tuning["best_f1"] == 1.0
+
+
+def test_tune_needs_photos_or_a_test_case_but_not_both(photo: Path) -> None:
+    neither = runner.invoke(app, ["filters", "tune", "--max-queries", "5"])
+    both = runner.invoke(
+        app, ["filters", "tune", str(photo), "--test-case", str(photo.parent), "--max-queries", "5"]
+    )
+    assert neither.exit_code == 2 and both.exit_code == 2
+    assert "not both or neither" in neither.output

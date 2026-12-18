@@ -150,15 +150,25 @@ def real_case(truth_file: Path, rules: RuleConfig) -> EvalCase:
 
 
 def load_cases(roots: list[Path], rules: RuleConfig) -> list[EvalCase]:
-    """Every case under ``roots`` (folders of real photos or synthetic boards), sorted by name."""
+    """Every case under ``roots``, sorted by name.
+
+    A root may be a folder of real photos, a synthetic board or a folder of them, a test-case
+    folder (``test_cases/test_case_1/``, one photo and its truth) or a folder of test cases
+    (``test_cases/``), or a single ``*.truth.yaml`` file.
+    """
     cases: list[EvalCase] = []
     for root in roots:
+        if root.is_file() and root.name.endswith(REAL_SUFFIX):
+            cases.append(real_case(root, rules))
+            continue
         if (root / TRUTH_NAME).is_file():
             cases.append(synthetic_case(root, rules))
             continue
         for path in sorted(root.iterdir()):
             if path.is_dir() and (path / TRUTH_NAME).is_file():
                 cases.append(synthetic_case(path, rules))
+            elif path.is_dir():
+                cases += [real_case(p, rules) for p in sorted(path.glob(f"*{REAL_SUFFIX}"))]
             elif path.name.endswith(REAL_SUFFIX):
                 cases.append(real_case(path, rules))
     return cases

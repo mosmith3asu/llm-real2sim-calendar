@@ -16,6 +16,11 @@ The output is two matrices, rows = models and columns = efforts:
 - **cost**: mean dollars per board at standard (non-batch) prices (escalations included when
   on), whether the reads were paid for now or replayed from recordings.
 
+Every read is also kept raw (:func:`read_records`, written as ``<stem>-reads.jsonl``): the full
+API response of each call (with the model's reasoning summary when ``thinking_display`` is
+``summarized``), the reading, the events it would create and the per-read counts, so any
+measure can be recomputed later without paying for the reads again.
+
 With more than one read per board, the accuracy matrix also shows the spread of F1 between
 reads (standard deviation), and the details give the lowest and highest read.
 """
@@ -32,14 +37,15 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from wbcal.budget import BudgetLedger
-from wbcal.config import Effort, EscalationStrategy
+from wbcal.budget import BudgetLedger, cost_of
+from wbcal.config import Effort, EscalationStrategy, ThinkingDisplay
 from wbcal.evals.cases import EvalCase, EventView
 from wbcal.evals.metrics import Totals, score_case
 from wbcal.evals.runner import CaseResult, run_eval
 from wbcal.extract.base import TierMode
 from wbcal.extract.claude import ExtractorConfig, TierSettings
-from wbcal.extract.transport import Transport
+from wbcal.extract.request import ClaudeRequest
+from wbcal.extract.transport import Transport, TransportResult
 from wbcal.rules import RuleConfig
 from wbcal.vision.filters import ImageFilters
 from wbcal.vision.frames import ImageArray
@@ -52,6 +58,19 @@ MODEL_LABEL = {
     "claude-sonnet-5-5": "Sonnet 5.5",
     "claude-opus-5-5": "Opus 5.5",
 }
+
+
+class CapturingTransport:
+    """Passes requests through and keeps every request and response, by request key."""
+
+    def __init__(self, inner: Transport) -> None:
+        self.inner = inner
+        self.calls: dict[str, tuple[ClaudeRequest, TransportResult]] = {}
+
+    def send(self, request: ClaudeRequest) -> TransportResult:
+        result = self.inner.send(request)
+        self.calls[request.key] = (request, result)
+        return result
 
 
 @dataclass(frozen=True)
@@ -147,6 +166,8 @@ class GridRun:
     escalate: bool = False
     started: dt.datetime = field(default_factory=lambda: dt.datetime.now(dt.UTC))
     cells: list[GridCell] = field(default_factory=list)
+    calls: dict[str, tuple[ClaudeRequest, TransportResult]] = field(default_factory=dict)
+    """Every call made or replayed, by request key (for the raw per-read records)."""
 
     def cell(self, model: str, effort: Effort) -> GridCell | None:
         return next((c for c in self.cells if (c.model, c.effort) == (model, effort)), None)
@@ -171,6 +192,7 @@ def run_grid(
     efforts: Sequence[Effort] = GRID_EFFORTS,
     strategy: EscalationStrategy = EscalationStrategy.MODEL,
     escalate: bool = False,
+    thinking_display: ThinkingDisplay | None = None,
     ledger: BudgetLedger | None = None,
     repeat: int = 1,
     max_cost_usd: float | None = None,
@@ -182,11 +204,15 @@ def run_grid(
     """Read every case with every (model, effort) and score the readings.
 
     Without ``escalate`` each cell is that model and effort alone; with it, the first read of
-    a two-tier read that escalates with ``strategy``.
+    a two-tier read that escalates with ``strategy``. ``thinking_display`` overrides the
+    config's (``summarized`` keeps a summary of each read's reasoning).
 
     ``max_cost_usd`` caps what the whole grid may pay; cells past it report errors.
     """
     base = replace(config, escalation=strategy)
+    if thinking_display is not None:
+        base = replace(base, thinking_display=thinking_display)
+    capture = CapturingTransport(transport)
     grid = GridRun(
         config=base,
         cases=tuple(cases),
@@ -196,6 +222,7 @@ def run_grid(
         live=live,
         escalate=escalate,
     )
+    grid.calls = capture.calls
     mode = TierMode.TIERED if escalate else TierMode.FAST_ONLY
     for model in models:
         for effort in efforts:
@@ -203,7 +230,7 @@ def run_grid(
             run = run_eval(
                 cases,
                 [mode],
-                transport,
+                capture,
                 cell_config(base, model, effort),
                 rules,
                 ledger=ledger,
@@ -364,6 +391,88 @@ def grid_rows(grid: GridRun) -> list[dict[str, Any]]:
     return rows
 
 
+def _event(e: EventView) -> dict[str, Any]:
+    return {
+        "title": e.title,
+        "tag": e.tag.value if e.tag is not None else None,
+        "start_date": e.start_date.isoformat(),
+        "last_date": e.last_date.isoformat(),
+        "start_time": e.start_time.isoformat() if e.start_time else None,
+        "end_time": e.end_time.isoformat() if e.end_time else None,
+    }
+
+
+def _thinking(message: dict[str, Any]) -> str:
+    return "\n\n".join(
+        str(block.get("thinking") or "")
+        for block in message.get("content", [])
+        if block.get("type") == "thinking" and block.get("thinking")
+    )
+
+
+def read_records(grid: GridRun) -> list[dict[str, Any]]:
+    """One self-contained record per read: what was asked, what came back, how it scored.
+
+    ``calls`` holds every API call of the read (a date re-ask or an escalation adds one), each
+    with the request summary and the full response (``content`` includes the ``thinking``
+    blocks, ``usage`` the tokens). ``thinking`` repeats the reasoning text for convenience.
+    """
+    records: list[dict[str, Any]] = []
+    for cell in grid.cells:
+        for r in cell.results:
+            record: dict[str, Any] = {
+                "case": r.case.name,
+                "model": cell.model,
+                "effort": cell.effort,
+                "sample": r.sample,
+                "mode": r.mode.value,
+                "error": r.error,
+            }
+            if r.score is not None:
+                t = Totals()
+                t.add(r.score)
+                record.update(
+                    correct=t.tp,
+                    extra=t.fp,
+                    missed=t.fn,
+                    wrong_date=r.score.wrong_date,
+                    f1=round(t.f1, 4),
+                    net_score=round(t.net_score, 4),
+                    times_correct=r.score.times_correct,
+                    times_total=r.score.times_total,
+                )
+            if r.extraction is not None:
+                ex = r.extraction
+                calls = []
+                for a in ex.attempts:
+                    request, result = grid.calls.get(a.request_key, (None, None))
+                    message = result.message.to_dict(mode="json") if result else None
+                    calls.append(
+                        {
+                            "tier": a.tier.value,
+                            "request_key": a.request_key,
+                            "request": request.describe() if request else None,
+                            "stop_reason": a.stop_reason,
+                            "cost_usd": round(a.cost_usd, 6),
+                            "list_cost_usd": round(cost_of(a.usage, a.model), 6),
+                            "latency_s": round(a.latency_s, 2),
+                            "replayed": a.replayed,
+                            "alignment_ok": a.alignment_ok,
+                            "thinking": _thinking(message) if message else "",
+                            "response": message,
+                        }
+                    )
+                record.update(
+                    escalated=ex.escalated,
+                    escalation_reasons=list(ex.escalation_reasons),
+                    reading=ex.reading.model_dump(mode="json"),
+                    events=[_event(EventView.of_desired(e)) for e in ex.rendered.events],
+                    calls=calls,
+                )
+            records.append(record)
+    return records
+
+
 def grid_csv(grid: GridRun) -> str:
     rows = grid_rows(grid)
     out = io.StringIO()
@@ -375,11 +484,16 @@ def grid_csv(grid: GridRun) -> str:
 
 
 def write_grid(grid: GridRun, folder: Path) -> list[Path]:
-    """Write ``<date>-grid-<prompt>.md``, ``.csv`` and ``.json`` (with both matrices)."""
+    """Write ``<stem>.md``, ``.csv``, ``.json`` (the matrices) and ``-reads.jsonl`` (raw reads)."""
     folder.mkdir(parents=True, exist_ok=True)
     stem = f"{grid.started.date().isoformat()}-grid-{grid.config.prompt_version}"
     md, csv_path, js = (folder / f"{stem}{ext}" for ext in (".md", ".csv", ".json"))
     md.write_text(render_grid(grid), encoding="utf-8")
+    reads = folder / f"{stem}-reads.jsonl"
+    reads.write_text(
+        "".join(json.dumps(r, sort_keys=True) + "\n" for r in read_records(grid)),
+        encoding="utf-8",
+    )
     csv_path.write_text(grid_csv(grid), encoding="utf-8")
 
     def matrix(value: Callable[[GridCell], float]) -> list[list[float | None]]:
@@ -399,6 +513,7 @@ def write_grid(grid: GridRun, folder: Path) -> list[Path]:
         "escalate": grid.escalate,
         "repeat": grid.repeat,
         "strategy": grid.config.escalation.value if grid.escalate else None,
+        "thinking_display": grid.config.thinking_display,
         "strong_tier": {"model": grid.config.strong.model, "effort": grid.config.strong.effort},
         "accuracy_f1": matrix(lambda c: c.totals.f1),
         "accuracy_f1_sd": matrix(lambda c: c.f1_sd),
@@ -408,7 +523,7 @@ def write_grid(grid: GridRun, folder: Path) -> list[Path]:
         "cells": grid_rows(grid),
     }
     js.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    return [md, csv_path, js]
+    return [md, csv_path, js, reads]
 
 
 def plot_heatmap(

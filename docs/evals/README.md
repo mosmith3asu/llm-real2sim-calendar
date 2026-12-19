@@ -71,8 +71,14 @@ uv run wbcal eval-grid --record --escalate               # cells as first reads 
 uv run wbcal eval-grid --case test_cases/test_case_1 --model claude-haiku-5-5 --effort low
 ```
 
-`--report-dir` writes `<date>-grid-<prompt>.md`, `.csv` and `.json` (the JSON holds both
-matrices); `--plots` writes accuracy, net score and cost heatmaps. `--strategy effort|region` swaps the
+`--report-dir` writes `<date>-grid-<prompt>.md`, `.csv` and `.json` (the JSON holds the
+matrices) and `<date>-grid-<prompt>-reads.jsonl`: one raw record per read with the full API
+response of every call, the reading, the events it would create and its correct / extra /
+missed counts, so any measure can be recomputed without new reads. By default (`--thinking
+summarized`) each response also carries a readable summary of the model's reasoning in its
+`thinking` blocks (copied to each call's `thinking` field). The API never returns the raw chain
+of thought, only this summary, and the summary costs nothing extra; `--thinking omitted` turns
+it off. Outside the grid, `WBCAL_THINKING_DISPLAY=summarized` does the same for every call. `--plots` writes accuracy, net score and cost heatmaps. `--strategy effort|region` swaps the
 escalation strategy. Rough cost of one full grid, one read per cell on one board: about
 $0.50-1.00 at standard prices (Opus and Sonnet reads dominate); `--max-cost` (default $3) caps
 it. The manual `eval-grid` workflow runs the same thing in GitHub Actions.

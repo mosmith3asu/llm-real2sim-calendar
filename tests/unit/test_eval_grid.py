@@ -253,3 +253,57 @@ def test_the_grid_reports_the_net_score_with_its_spread(case_dir: Path, tmp_path
     data = json.loads(write_grid(grid, tmp_path / "o")[2].read_text(encoding="utf-8"))
     assert data["net_score"] == [[0.8]]
     assert len(write_grid_plots(grid, tmp_path / "p")) == 3
+
+
+def test_every_read_is_kept_raw_with_its_reasoning(case_dir: Path, tmp_path: Path) -> None:
+    from wbcal.contract import WhiteboardReading
+    from wbcal.extract.fakes import fake_message as fm
+
+    def thoughtful(request: ClaudeRequest) -> object:
+        message = fm(good_reading(), model=request.model, **TOKENS)
+        if request.thinking_display == "summarized":
+            from anthropic.types import ThinkingBlock
+
+            message.content.insert(
+                0, ThinkingBlock(type="thinking", thinking="Grid is Sunday-first.", signature="s")
+            )
+        return message
+
+    transport = ScriptedTransport(thoughtful)  # type: ignore[arg-type]
+    grid = run_grid(
+        load_cases([case_dir], RULES),
+        transport,
+        CONFIG,
+        RULES,
+        models=[HAIKU],
+        efforts=["low", "high"],
+        repeat=2,
+        thinking_display="summarized",
+    )
+    assert all(r.thinking_display == "summarized" for r in transport.requests)
+    assert all(r.params()["thinking"]["display"] == "summarized" for r in transport.requests)
+    paths = write_grid(grid, tmp_path / "out")
+    reads = [json.loads(line) for line in paths[3].read_text(encoding="utf-8").splitlines()]
+    assert len(reads) == 4
+    first = reads[0]
+    assert (first["model"], first["effort"], first["sample"]) == (HAIKU, "low", 0)
+    assert (first["correct"], first["extra"], first["missed"]) == (5, 0, 0)
+    assert first["net_score"] == 1.0 and len(first["events"]) == 5
+    call = first["calls"][0]
+    assert call["thinking"] == "Grid is Sunday-first."
+    assert call["request"]["thinking_display"] == "summarized"
+    assert call["response"]["content"][0]["type"] == "thinking"
+    # The kept reading parses back into the contract, so measures can be recomputed.
+    WhiteboardReading.model_validate(first["reading"])
+
+
+def test_thinking_display_changes_the_key_only_when_summarized() -> None:
+    from dataclasses import replace
+
+    from tests.extract_helpers import TODAY, tiny_image
+    from wbcal.extract.request import ClaudeRequest as Req
+
+    base = Req(model=HAIKU, effort="low", image=tiny_image(), today=TODAY, timezone="UTC")
+    assert "thinking" not in base.params()
+    assert replace(base, thinking_display="omitted").key == base.key
+    assert replace(base, thinking_display="summarized").key != base.key

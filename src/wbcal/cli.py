@@ -765,6 +765,14 @@ def eval_grid(
         str,
         typer.Option("--strategy", help="With --escalate: model (default), effort or region."),
     ] = "model",
+    thinking: Annotated[
+        str,
+        typer.Option(
+            "--thinking",
+            help="summarized (default): keep a readable summary of each read's reasoning in "
+            "the raw records; omitted: the API default. Same cost; different recordings.",
+        ),
+    ] = "summarized",
     escalate: Annotated[
         bool,
         typer.Option(
@@ -812,7 +820,7 @@ def eval_grid(
     from typing import cast
 
     from wbcal.budget import BudgetLedger, Limits, cost_of
-    from wbcal.config import Effort, EscalationStrategy
+    from wbcal.config import Effort, EscalationStrategy, ThinkingDisplay
     from wbcal.evals.cases import load_cases
     from wbcal.evals.grid import (
         GRID_EFFORTS,
@@ -849,6 +857,9 @@ def eval_grid(
     except ValueError:
         typer.echo("error: --strategy must be model, effort or region", err=True)
         raise typer.Exit(code=2) from None
+    if thinking not in ("summarized", "omitted"):
+        typer.echo("error: --thinking must be summarized or omitted", err=True)
+        raise typer.Exit(code=2)
     models = tuple(model or GRID_MODELS)
     settings = load_settings(env_file)
     client: Anthropic | None = None
@@ -901,6 +912,7 @@ def eval_grid(
         efforts=cast("tuple[Effort, ...]", efforts),
         strategy=escalation,
         escalate=escalate,
+        thinking_display=cast("ThinkingDisplay", thinking),
         ledger=ledger,
         repeat=repeat,
         max_cost_usd=max_cost if record else None,
@@ -1020,6 +1032,7 @@ def _record_first_reads(
                     today=case.today,
                     timezone=config.timezone,
                     prompt_version=config.prompt_version,
+                    thinking_display=config.thinking_display,
                 )
             )
     typer.echo(f"Submitting up to {len(requests)} first reads as a Message Batch...")

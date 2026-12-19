@@ -51,10 +51,47 @@ def case_dir(tmp_path: Path) -> Path:
     return write_test_case(tmp_path / "test_case_x", good_reading())
 
 
-def test_the_grid_has_every_model_and_effort_and_scores_each_cell(case_dir: Path) -> None:
+def test_by_default_each_pair_is_read_alone_with_no_escalation(case_dir: Path) -> None:
+    transport = ScriptedTransport(respond)  # type: ignore[arg-type]
+    grid = run_grid(load_cases([case_dir], RULES), transport, CONFIG, RULES, repeat=3)
+    assert not grid.escalate
+    # 9 cells x 3 reads, every one with the cell's own model and effort; nothing else.
+    assert len(transport.requests) == 27
+    sent = [(r.model, r.effort) for r in transport.requests]
+    assert set(sent) == {(m, e) for m in GRID_MODELS for e in GRID_EFFORTS}
+    assert {r.sample for r in transport.requests} == {0, 1, 2}
+    medium = grid.cell(HAIKU, "medium")
+    assert medium is not None and medium.escalated == 0 and len(medium.read_f1s) == 3
+    text = render_grid(grid)
+    assert "no escalation" in text and "± 0.000" in text
+
+
+def test_the_spread_between_reads_is_reported(case_dir: Path) -> None:
+    def flaky(request: ClaudeRequest) -> object:
+        reading = good_reading()
+        if request.sample == 1:
+            reading = _without_last(reading)
+        return fake_message(reading, model=request.model, **TOKENS)
+
+    grid = run_grid(
+        load_cases([case_dir], RULES),
+        ScriptedTransport(flaky),  # type: ignore[arg-type]
+        CONFIG,
+        RULES,
+        models=[HAIKU],
+        efforts=["low"],
+        repeat=2,
+    )
+    cell = grid.cells[0]
+    assert cell.read_f1s == [1.0, pytest.approx(8 / 9)]
+    assert cell.f1_sd == pytest.approx(0.0786, abs=1e-3)
+    assert "| 0.889 / 1.000 |" in render_grid(grid)
+
+
+def test_with_escalation_every_model_and_effort_is_the_first_read(case_dir: Path) -> None:
     transport = ScriptedTransport(respond)  # type: ignore[arg-type]
     cases = load_cases([case_dir], RULES)
-    grid = run_grid(cases, transport, CONFIG, RULES)
+    grid = run_grid(cases, transport, CONFIG, RULES, escalate=True)
     assert [(c.model, c.effort) for c in grid.cells] == [
         (m, e) for m in GRID_MODELS for e in GRID_EFFORTS
     ]
@@ -73,7 +110,7 @@ def test_the_grid_has_every_model_and_effort_and_scores_each_cell(case_dir: Path
 
 def test_cost_is_per_board_and_includes_the_escalation(case_dir: Path) -> None:
     transport = ScriptedTransport(respond)  # type: ignore[arg-type]
-    grid = run_grid(load_cases([case_dir], RULES), transport, CONFIG, RULES)
+    grid = run_grid(load_cases([case_dir], RULES), transport, CONFIG, RULES, escalate=True)
     usage = TokenUsage(**TOKENS)
     low, medium = grid.cell(HAIKU, "low"), grid.cell(HAIKU, "medium")
     sonnet = grid.cell(SONNET, "low")
@@ -87,7 +124,13 @@ def test_the_default_strategy_is_model_whatever_the_config_says(case_dir: Path) 
     from dataclasses import replace
 
     config = replace(CONFIG, escalation=EscalationStrategy.EFFORT)
-    grid = run_grid(load_cases([case_dir], RULES), ScriptedTransport(respond), config, RULES)  # type: ignore[arg-type]
+    grid = run_grid(
+        load_cases([case_dir], RULES),
+        ScriptedTransport(respond),  # type: ignore[arg-type]
+        config,
+        RULES,
+        escalate=True,
+    )
     assert grid.config.escalation is EscalationStrategy.MODEL
 
 
@@ -103,7 +146,8 @@ def test_the_report_has_two_matrices_and_writes_md_csv_json_and_plots(
     data = json.loads(paths[2].read_text(encoding="utf-8"))
     assert len(data["accuracy_f1"]) == 3 and all(len(row) == 3 for row in data["accuracy_f1"])
     assert data["accuracy_f1"][0][0] == pytest.approx(0.888889, abs=1e-5)
-    assert data["strategy"] == "model"
+    assert data["strategy"] is None and data["escalate"] is False
+    assert data["accuracy_f1_sd"][0][0] == 0.0
     plots = write_grid_plots(grid, tmp_path / "plots")
     assert all(p.stat().st_size > 0 for p in plots)
 

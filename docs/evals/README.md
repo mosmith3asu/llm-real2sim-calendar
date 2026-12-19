@@ -53,8 +53,9 @@ numbers.
 labelled test cases in `test_cases/`. By default each of the 9 cells is one model (Haiku,
 Sonnet, Opus 5.5) at one effort (low, medium, high) reading the board on its own: no escalation,
 no second tier. Use `--repeat N` to read each board N times per cell and see how reads vary. It
-prints two 3x3 matrices, accuracy (event F1, with the standard deviation between reads) and cost
-per board, plus a detail table (precision, recall, worst and best read, time accuracy, latency).
+prints three 3x3 matrices: accuracy (event F1, with the standard deviation between reads), net
+score (`(TP - FP - FN) / N`, N = truth events, so every missed and every extra event costs 1/N)
+and cost per board, plus a detail table (precision, recall, worst and best read, time accuracy, latency).
 
 `--escalate` runs each cell instead as the first read of the normal two-tier read, escalating
 with `--strategy` (default `model`) to the strong tier from settings. On test_case_1 every cell
@@ -71,7 +72,7 @@ uv run wbcal eval-grid --case test_cases/test_case_1 --model claude-haiku-5-5 --
 ```
 
 `--report-dir` writes `<date>-grid-<prompt>.md`, `.csv` and `.json` (the JSON holds both
-matrices); `--plots` writes accuracy and cost heatmaps. `--strategy effort|region` swaps the
+matrices); `--plots` writes accuracy, net score and cost heatmaps. `--strategy effort|region` swaps the
 escalation strategy. Rough cost of one full grid, one read per cell on one board: about
 $0.50-1.00 at standard prices (Opus and Sonnet reads dominate); `--max-cost` (default $3) caps
 it. The manual `eval-grid` workflow runs the same thing in GitHub Actions.

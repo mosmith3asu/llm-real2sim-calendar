@@ -11,6 +11,8 @@ The output is two matrices, rows = models and columns = efforts:
 - **accuracy**: event F1 against the hand-labelled truth. An event counts as correct when its
   start date matches and its title is close enough (case, punctuation and small spelling
   differences ignored; :mod:`wbcal.evals.metrics`).
+- **net score**: ``(TP - FP - FN) / N`` with N the truth events, a stricter, simpler number
+  where every missed and every extra event costs 1/N.
 - **cost**: mean dollars per board at standard (non-batch) prices (escalations included when
   on), whether the reads were paid for now or replayed from recordings.
 
@@ -74,16 +76,28 @@ class GridCell:
                 total.add(result.score)
         return total
 
-    @property
-    def read_f1s(self) -> list[float]:
-        """F1 of each read on its own (one per board per sample)."""
-        f1s = []
+    def _per_read(self) -> list[Totals]:
+        totals = []
         for r in self.results:
             if r.score is not None:
                 total = Totals()
                 total.add(r.score)
-                f1s.append(total.f1)
-        return f1s
+                totals.append(total)
+        return totals
+
+    @property
+    def read_f1s(self) -> list[float]:
+        """F1 of each read on its own (one per board per sample)."""
+        return [t.f1 for t in self._per_read()]
+
+    @property
+    def read_net_scores(self) -> list[float]:
+        return [t.net_score for t in self._per_read()]
+
+    @property
+    def net_score_sd(self) -> float:
+        scores = self.read_net_scores
+        return statistics.stdev(scores) if len(scores) > 1 else 0.0
 
     @property
     def f1_sd(self) -> float:
@@ -236,6 +250,12 @@ def _accuracy(cell: GridCell) -> str:
     return text + (f", {cell.failed} failed" if cell.failed else "")
 
 
+def _net_score(cell: GridCell) -> str:
+    t = cell.totals
+    spread = f" ± {cell.net_score_sd:.3f}" if len(cell.read_net_scores) > 1 else ""
+    return f"{t.net_score:.3f}{spread} ({t.tp} - {t.fp} - {t.fn})"
+
+
 def _cost(cell: GridCell) -> str:
     return f"${cell.cost_per_board:.4f}"
 
@@ -264,6 +284,14 @@ def render_grid(grid: GridRun) -> str:
             + (", ± SD between reads" if grid.repeat > 1 else "")
             + "; correct / labelled events in brackets)",
             _accuracy,
+        ),
+        "",
+        *_matrix(
+            grid,
+            "Net score ((correct - extra - missed) / truth events"
+            + (", ± SD between reads" if grid.repeat > 1 else "")
+            + "; counts in brackets)",
+            _net_score,
         ),
         "",
         *_matrix(
@@ -323,6 +351,9 @@ def grid_rows(grid: GridRun) -> list[dict[str, Any]]:
                 "missed": t.fn,
                 "f1_sd": round(cell.f1_sd, 4),
                 "f1_per_read": [round(f, 4) for f in cell.read_f1s],
+                "net_score": round(t.net_score, 4),
+                "net_score_sd": round(cell.net_score_sd, 4),
+                "net_score_per_read": [round(v, 4) for v in cell.read_net_scores],
                 "first_read_f1": round(first.f1, 4),
                 "time_accuracy": round(t.time_accuracy, 4),
                 "escalated": cell.escalated,
@@ -371,6 +402,8 @@ def write_grid(grid: GridRun, folder: Path) -> list[Path]:
         "strong_tier": {"model": grid.config.strong.model, "effort": grid.config.strong.effort},
         "accuracy_f1": matrix(lambda c: c.totals.f1),
         "accuracy_f1_sd": matrix(lambda c: c.f1_sd),
+        "net_score": matrix(lambda c: c.totals.net_score),
+        "net_score_sd": matrix(lambda c: c.net_score_sd),
         "cost_per_board_usd": matrix(lambda c: c.cost_per_board),
         "cells": grid_rows(grid),
     }
@@ -423,7 +456,7 @@ def plot_heatmap(
 
 
 def write_grid_plots(grid: GridRun, folder: Path) -> list[Path]:
-    """Accuracy and cost heatmaps as PNGs."""
+    """Accuracy, net score and cost heatmaps as PNGs."""
     import cv2
 
     folder.mkdir(parents=True, exist_ok=True)
@@ -435,6 +468,16 @@ def write_grid_plots(grid: GridRun, folder: Path) -> list[Path]:
                 grid,
                 "Accuracy (event F1)",
                 lambda c: c.totals.f1,
+                lambda v: f"{v:.3f}",
+                higher_is_better=True,
+            ),
+        ),
+        (
+            f"{stem}-net-score.png",
+            plot_heatmap(
+                grid,
+                "Net score ((TP - FP - FN) / N)",
+                lambda c: c.totals.net_score,
                 lambda v: f"{v:.3f}",
                 higher_is_better=True,
             ),

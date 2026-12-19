@@ -219,3 +219,37 @@ def test_close_enough_titles_count_as_correct(read: str, truth: str) -> None:
     from wbcal.evals.metrics import MATCH_THRESHOLD
 
     assert title_similarity(read, truth) >= MATCH_THRESHOLD
+
+
+def test_net_score_counts_every_miss_and_extra_against_n() -> None:
+    from wbcal.evals.metrics import Totals
+
+    t = Totals(tp=75, fp=6, fn=12)
+    assert t.net_score == pytest.approx((75 - 6 - 12) / 87)
+    assert Totals(tp=1, fp=5, fn=1).net_score < 0
+
+
+def test_the_grid_reports_the_net_score_with_its_spread(case_dir: Path, tmp_path: Path) -> None:
+    def flaky(request: ClaudeRequest) -> object:
+        reading = good_reading()
+        if request.sample == 1:
+            reading = _without_last(reading)
+        return fake_message(reading, model=request.model, **TOKENS)
+
+    grid = run_grid(
+        load_cases([case_dir], RULES),
+        ScriptedTransport(flaky),  # type: ignore[arg-type]
+        CONFIG,
+        RULES,
+        models=[HAIKU],
+        efforts=["low"],
+        repeat=2,
+    )
+    cell = grid.cells[0]
+    assert cell.read_net_scores == [1.0, pytest.approx(0.6)]  # (4 - 0 - 1) / 5
+    assert cell.totals.net_score == pytest.approx(0.8)  # (9 - 0 - 1) / 10
+    assert "### Net score" in render_grid(grid)
+    assert "0.800 ± 0.283 (9 - 0 - 1)" in render_grid(grid)
+    data = json.loads(write_grid(grid, tmp_path / "o")[2].read_text(encoding="utf-8"))
+    assert data["net_score"] == [[0.8]]
+    assert len(write_grid_plots(grid, tmp_path / "p")) == 3

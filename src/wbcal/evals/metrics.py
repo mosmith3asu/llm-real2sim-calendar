@@ -200,6 +200,15 @@ class Totals:
         return 2 * p * r / (p + r) if p + r else 0.0
 
     @property
+    def net_score(self) -> float:
+        """``(TP - FP - FN) / N``, N = truth events: every miss and every extra costs 1/N.
+
+        1.0 is perfect; it goes below 0 when errors outnumber correct events.
+        """
+        n = self.tp + self.fn
+        return (self.tp - self.fp - self.fn) / n if n else 0.0
+
+    @property
     def date_accuracy(self) -> float:
         found = self.tp + self.wrong_date
         return self.tp / found if found else 1.0

@@ -30,7 +30,7 @@ from pydantic import ValidationError
 
 from wbcal.alignment import AlignmentReport, check_alignment
 from wbcal.budget import BudgetLedger, LedgerEntry, Purpose, TokenUsage, cost_of
-from wbcal.config import Effort, EscalationStrategy, Settings
+from wbcal.config import Effort, EscalationStrategy, Settings, ThinkingDisplay
 from wbcal.contract import RegionReading, WhiteboardReading
 from wbcal.extract.base import (
     Attempt,
@@ -77,6 +77,7 @@ class ExtractorConfig:
     escalated_effort: Effort = "high"
     """Effort of the fast model's re-read under the ``effort`` strategy."""
     region_prompt_version: str = REGION_PROMPT
+    thinking_display: ThinkingDisplay = "omitted"
 
     @classmethod
     def from_settings(cls, settings: Settings) -> ExtractorConfig:
@@ -87,6 +88,7 @@ class ExtractorConfig:
             timezone=settings.timezone,
             escalation=settings.escalation_strategy,
             escalated_effort=settings.effort_escalated,
+            thinking_display=settings.thinking_display,
         )
 
     def tier(self, tier: Tier) -> TierSettings:
@@ -321,6 +323,7 @@ class ClaudeExtractor:
             timezone=self.config.timezone,
             prompt_version=self.config.region_prompt_version,
             sample=self.sample,
+            thinking_display=self.config.thinking_display,
             region=spec,
         )
         region, attempt = self._send(Tier.REGION, request, RegionReading)
@@ -389,6 +392,7 @@ class ClaudeExtractor:
             prompt_version=self.config.prompt_version,
             feedback=feedback,
             sample=self.sample,
+            thinking_display=self.config.thinking_display,
         )
         reading, attempt = self._send(tier, request, WhiteboardReading)
         alignment = check_alignment(reading)

@@ -17,6 +17,10 @@ from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 Effort = Literal["low", "medium", "high", "xhigh", "max"]
+ThinkingDisplay = Literal["omitted", "summarized"]
+"""What a reply's ``thinking`` blocks hold: nothing (the API default) or a readable summary of
+the model's reasoning. Billing is the same either way; the raw chain of thought is never
+returned."""
 Autofocus = Literal["once", "continuous", "off"]
 LogFormat = Literal["console", "json"]
 BoardCorners = tuple[
@@ -92,6 +96,11 @@ class Settings(BaseSettings):
     effort_escalated: Effort = Field(
         default="high",
         description="Effort for the fast model's re-read when WBCAL_ESCALATION_STRATEGY=effort.",
+    )
+    thinking_display: ThinkingDisplay = Field(
+        default="omitted",
+        description="'summarized' asks Claude for a readable summary of its reasoning in each "
+        "reply (kept in recordings and reading traces). Same cost; changes request keys.",
     )
     monthly_budget_usd: float = Field(default=10.0, ge=0.0)
 

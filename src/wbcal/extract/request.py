@@ -22,7 +22,7 @@ from typing import Any
 from anthropic.lib._parse._transform import transformed_json_schema
 from pydantic import TypeAdapter
 
-from wbcal.config import Effort
+from wbcal.config import Effort, ThinkingDisplay
 from wbcal.contract import SCHEMA_VERSION, RegionReading, WhiteboardReading
 from wbcal.extract.image import BoardImage
 from wbcal.prompts import DEFAULT_PROMPT, prompt_digest, system_prompt
@@ -133,6 +133,9 @@ class ClaudeRequest:
     sample: int = 0
     """Repeat number, so repeated reads of one board (agreement evals) get their own fixture."""
     max_tokens: int = MAX_TOKENS
+    thinking_display: ThinkingDisplay = "omitted"
+    """``summarized`` asks for a readable summary of the reasoning in the reply's ``thinking``
+    blocks (same billing; docs/evals/README.md)."""
     region: RegionSpec | None = None
     """Set for a region re-read (strategy ``region``); ``prompt_version`` is then the region
     prompt and the answer is a :class:`RegionReading`."""
@@ -154,6 +157,8 @@ class ClaudeRequest:
         }
         if self.region is not None:  # only region reads carry it, so other keys never change
             parts["region"] = self.region.key_parts()
+        if self.thinking_display != "omitted":  # same: default keys stay as recorded
+            parts["thinking_display"] = self.thinking_display
         return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()
 
     def describe(self) -> dict[str, Any]:
@@ -170,6 +175,7 @@ class ClaudeRequest:
             "timezone": self.timezone,
             "feedback": self.feedback,
             "sample": self.sample,
+            "thinking_display": self.thinking_display,
         } | (
             {}
             if self.region is None
@@ -183,8 +189,9 @@ class ClaudeRequest:
     def params(self) -> dict[str, Any]:
         """Keyword arguments for ``client.messages.create`` / ``stream`` / a batch request.
 
-        No ``temperature``/``top_p``/``top_k``/``thinking`` (CLAUDE.md): thinking stays at the
-        model's adaptive default and ``effort`` is the cost lever.
+        No ``temperature``/``top_p``/``top_k``/``budget_tokens`` (CLAUDE.md): thinking stays
+        adaptive and ``effort`` is the cost lever. ``thinking`` is sent only to ask for a
+        summarized display of the reasoning, which does not change what is billed.
         """
         text = date_context(self.today, self.timezone)
         if self.feedback:
@@ -201,7 +208,7 @@ class ClaudeRequest:
             text += "\n\n" + self.region.text()
             schema = region_output_schema()
         content.append({"type": "text", "text": text})
-        return {
+        params: dict[str, Any] = {
             "model": self.model,
             "max_tokens": self.max_tokens,
             "system": [
@@ -217,6 +224,9 @@ class ClaudeRequest:
                 "format": {"type": "json_schema", "schema": schema},
             },
         }
+        if self.thinking_display != "omitted":
+            params["thinking"] = {"type": "adaptive", "display": self.thinking_display}
+        return params
 
 
 def _image_block(data: bytes, media_type: str) -> dict[str, Any]:

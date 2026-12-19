@@ -1,5 +1,5 @@
 # Manual model x effort grid on the labelled test cases (docs/evals/README.md). Spends API money
-# (about $0.50-1.00 per board for the full 3x3 grid), so it only runs when someone starts it
+# (about $0.50-1.00 per board per read for the full 3x3 grid), so it only runs when someone starts it
 # from the Actions tab. PR CI never runs this. --max-cost caps one run.
 name: eval-grid
 
@@ -14,6 +14,10 @@ on:
         description: "Stop recording past this many dollars"
         default: "3"
         required: true
+      escalate:
+        description: "Run each cell as the first read of a two-tier read (default: each pair on its own)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -39,8 +43,11 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           REPEAT: ${{ inputs.repeat }}
           MAX_COST: ${{ inputs.max_cost }}
+          ESCALATE: ${{ inputs.escalate }}
         run: |
-          uv run wbcal eval-grid --record --repeat "$REPEAT" --max-cost "$MAX_COST" \
+          args=()
+          if [ "$ESCALATE" = "true" ]; then args+=(--escalate); fi
+          uv run wbcal eval-grid --record --repeat "$REPEAT" --max-cost "$MAX_COST" "${args[@]}" \
             --report-dir docs/evals --plots docs/evals/plots
       - name: Upload matrices and recordings
         uses: actions/upload-artifact@v4

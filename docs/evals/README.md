@@ -49,26 +49,38 @@ numbers.
 
 ## Model x effort grid
 
-`wbcal eval-grid` answers "which first-read model and effort should we use?" on the labelled
-test cases in `test_cases/`. Each of the 9 cells is a normal two-tier read whose *first* read
-uses one model (Haiku, Sonnet, Opus 5.5) at one effort (low, medium, high). Escalation uses the
-default `model` strategy to the strong tier from settings (Opus 5.5 at `WBCAL_EFFORT_STRONG`),
-so the Opus row escalates Opus to Opus. It prints two 3x3 matrices, accuracy (event F1) and cost
-per board, plus a detail table (precision, recall, first-read F1 before escalation, escalations,
-latency).
+`wbcal eval-grid` answers "how good and how costly is each model at each effort?" on the
+labelled test cases in `test_cases/`. By default each of the 9 cells is one model (Haiku,
+Sonnet, Opus 5.5) at one effort (low, medium, high) reading the board on its own: no escalation,
+no second tier. Use `--repeat N` to read each board N times per cell and see how reads vary. It
+prints three 3x3 matrices: accuracy (event F1, with the standard deviation between reads), net
+score (`(TP - FP - FN) / N`, N = truth events, so every missed and every extra event costs 1/N)
+and cost per board, plus a detail table (precision, recall, worst and best read, time accuracy, latency).
+
+`--escalate` runs each cell instead as the first read of the normal two-tier read, escalating
+with `--strategy` (default `model`) to the strong tier from settings. On test_case_1 every cell
+escalated to the same Opus re-read (2026-12-18, $1.01), so all cells ended up with the same
+reading; that is why the default is no escalation.
 
 ```bash
 uv run wbcal eval-grid                                   # replay: free, needs recordings
 uv run wbcal eval-grid --record --max-cost 2 \
     --report-dir docs/evals --plots docs/evals/plots     # record what is missing (costs money)
 uv run wbcal eval-grid --record --repeat 3               # 3 reads per cell (reads are noisy)
+uv run wbcal eval-grid --record --escalate               # cells as first reads of two-tier reads
 uv run wbcal eval-grid --case test_cases/test_case_1 --model claude-haiku-5-5 --effort low
 ```
 
-`--report-dir` writes `<date>-grid-<prompt>.md`, `.csv` and `.json` (the JSON holds both
-matrices); `--plots` writes accuracy and cost heatmaps. `--strategy effort|region` swaps the
-escalation strategy. Rough cost of one full grid on one board: about $0.50-1.00 at standard
-prices (Opus and Sonnet first reads dominate) plus escalations; `--max-cost` (default $3) caps
+`--report-dir` writes `<date>-grid-<prompt>.md`, `.csv` and `.json` (the JSON holds the
+matrices) and `<date>-grid-<prompt>-reads.jsonl`: one raw record per read with the full API
+response of every call, the reading, the events it would create and its correct / extra /
+missed counts, so any measure can be recomputed without new reads. By default (`--thinking
+summarized`) each response also carries a readable summary of the model's reasoning in its
+`thinking` blocks (copied to each call's `thinking` field). The API never returns the raw chain
+of thought, only this summary, and the summary costs nothing extra; `--thinking omitted` turns
+it off. Outside the grid, `WBCAL_THINKING_DISPLAY=summarized` does the same for every call. `--plots` writes accuracy, net score and cost heatmaps. `--strategy effort|region` swaps the
+escalation strategy. Rough cost of one full grid, one read per cell on one board: about
+$0.50-1.00 at standard prices (Opus and Sonnet reads dominate); `--max-cost` (default $3) caps
 it. The manual `eval-grid` workflow runs the same thing in GitHub Actions.
 
 ## What the report shows

@@ -51,10 +51,47 @@ def case_dir(tmp_path: Path) -> Path:
     return write_test_case(tmp_path / "test_case_x", good_reading())
 
 
-def test_the_grid_has_every_model_and_effort_and_scores_each_cell(case_dir: Path) -> None:
+def test_by_default_each_pair_is_read_alone_with_no_escalation(case_dir: Path) -> None:
+    transport = ScriptedTransport(respond)  # type: ignore[arg-type]
+    grid = run_grid(load_cases([case_dir], RULES), transport, CONFIG, RULES, repeat=3)
+    assert not grid.escalate
+    # 9 cells x 3 reads, every one with the cell's own model and effort; nothing else.
+    assert len(transport.requests) == 27
+    sent = [(r.model, r.effort) for r in transport.requests]
+    assert set(sent) == {(m, e) for m in GRID_MODELS for e in GRID_EFFORTS}
+    assert {r.sample for r in transport.requests} == {0, 1, 2}
+    medium = grid.cell(HAIKU, "medium")
+    assert medium is not None and medium.escalated == 0 and len(medium.read_f1s) == 3
+    text = render_grid(grid)
+    assert "no escalation" in text and "± 0.000" in text
+
+
+def test_the_spread_between_reads_is_reported(case_dir: Path) -> None:
+    def flaky(request: ClaudeRequest) -> object:
+        reading = good_reading()
+        if request.sample == 1:
+            reading = _without_last(reading)
+        return fake_message(reading, model=request.model, **TOKENS)
+
+    grid = run_grid(
+        load_cases([case_dir], RULES),
+        ScriptedTransport(flaky),  # type: ignore[arg-type]
+        CONFIG,
+        RULES,
+        models=[HAIKU],
+        efforts=["low"],
+        repeat=2,
+    )
+    cell = grid.cells[0]
+    assert cell.read_f1s == [1.0, pytest.approx(8 / 9)]
+    assert cell.f1_sd == pytest.approx(0.0786, abs=1e-3)
+    assert "| 0.889 / 1.000 |" in render_grid(grid)
+
+
+def test_with_escalation_every_model_and_effort_is_the_first_read(case_dir: Path) -> None:
     transport = ScriptedTransport(respond)  # type: ignore[arg-type]
     cases = load_cases([case_dir], RULES)
-    grid = run_grid(cases, transport, CONFIG, RULES)
+    grid = run_grid(cases, transport, CONFIG, RULES, escalate=True)
     assert [(c.model, c.effort) for c in grid.cells] == [
         (m, e) for m in GRID_MODELS for e in GRID_EFFORTS
     ]
@@ -73,7 +110,7 @@ def test_the_grid_has_every_model_and_effort_and_scores_each_cell(case_dir: Path
 
 def test_cost_is_per_board_and_includes_the_escalation(case_dir: Path) -> None:
     transport = ScriptedTransport(respond)  # type: ignore[arg-type]
-    grid = run_grid(load_cases([case_dir], RULES), transport, CONFIG, RULES)
+    grid = run_grid(load_cases([case_dir], RULES), transport, CONFIG, RULES, escalate=True)
     usage = TokenUsage(**TOKENS)
     low, medium = grid.cell(HAIKU, "low"), grid.cell(HAIKU, "medium")
     sonnet = grid.cell(SONNET, "low")
@@ -87,7 +124,13 @@ def test_the_default_strategy_is_model_whatever_the_config_says(case_dir: Path) 
     from dataclasses import replace
 
     config = replace(CONFIG, escalation=EscalationStrategy.EFFORT)
-    grid = run_grid(load_cases([case_dir], RULES), ScriptedTransport(respond), config, RULES)  # type: ignore[arg-type]
+    grid = run_grid(
+        load_cases([case_dir], RULES),
+        ScriptedTransport(respond),  # type: ignore[arg-type]
+        config,
+        RULES,
+        escalate=True,
+    )
     assert grid.config.escalation is EscalationStrategy.MODEL
 
 
@@ -103,7 +146,8 @@ def test_the_report_has_two_matrices_and_writes_md_csv_json_and_plots(
     data = json.loads(paths[2].read_text(encoding="utf-8"))
     assert len(data["accuracy_f1"]) == 3 and all(len(row) == 3 for row in data["accuracy_f1"])
     assert data["accuracy_f1"][0][0] == pytest.approx(0.888889, abs=1e-5)
-    assert data["strategy"] == "model"
+    assert data["strategy"] is None and data["escalate"] is False
+    assert data["accuracy_f1_sd"][0][0] == 0.0
     plots = write_grid_plots(grid, tmp_path / "plots")
     assert all(p.stat().st_size > 0 for p in plots)
 
@@ -175,3 +219,91 @@ def test_close_enough_titles_count_as_correct(read: str, truth: str) -> None:
     from wbcal.evals.metrics import MATCH_THRESHOLD
 
     assert title_similarity(read, truth) >= MATCH_THRESHOLD
+
+
+def test_net_score_counts_every_miss_and_extra_against_n() -> None:
+    from wbcal.evals.metrics import Totals
+
+    t = Totals(tp=75, fp=6, fn=12)
+    assert t.net_score == pytest.approx((75 - 6 - 12) / 87)
+    assert Totals(tp=1, fp=5, fn=1).net_score < 0
+
+
+def test_the_grid_reports_the_net_score_with_its_spread(case_dir: Path, tmp_path: Path) -> None:
+    def flaky(request: ClaudeRequest) -> object:
+        reading = good_reading()
+        if request.sample == 1:
+            reading = _without_last(reading)
+        return fake_message(reading, model=request.model, **TOKENS)
+
+    grid = run_grid(
+        load_cases([case_dir], RULES),
+        ScriptedTransport(flaky),  # type: ignore[arg-type]
+        CONFIG,
+        RULES,
+        models=[HAIKU],
+        efforts=["low"],
+        repeat=2,
+    )
+    cell = grid.cells[0]
+    assert cell.read_net_scores == [1.0, pytest.approx(0.6)]  # (4 - 0 - 1) / 5
+    assert cell.totals.net_score == pytest.approx(0.8)  # (9 - 0 - 1) / 10
+    assert "### Net score" in render_grid(grid)
+    assert "0.800 ± 0.283 (9 - 0 - 1)" in render_grid(grid)
+    data = json.loads(write_grid(grid, tmp_path / "o")[2].read_text(encoding="utf-8"))
+    assert data["net_score"] == [[0.8]]
+    assert len(write_grid_plots(grid, tmp_path / "p")) == 3
+
+
+def test_every_read_is_kept_raw_with_its_reasoning(case_dir: Path, tmp_path: Path) -> None:
+    from wbcal.contract import WhiteboardReading
+    from wbcal.extract.fakes import fake_message as fm
+
+    def thoughtful(request: ClaudeRequest) -> object:
+        message = fm(good_reading(), model=request.model, **TOKENS)
+        if request.thinking_display == "summarized":
+            from anthropic.types import ThinkingBlock
+
+            message.content.insert(
+                0, ThinkingBlock(type="thinking", thinking="Grid is Sunday-first.", signature="s")
+            )
+        return message
+
+    transport = ScriptedTransport(thoughtful)  # type: ignore[arg-type]
+    grid = run_grid(
+        load_cases([case_dir], RULES),
+        transport,
+        CONFIG,
+        RULES,
+        models=[HAIKU],
+        efforts=["low", "high"],
+        repeat=2,
+        thinking_display="summarized",
+    )
+    assert all(r.thinking_display == "summarized" for r in transport.requests)
+    assert all(r.params()["thinking"]["display"] == "summarized" for r in transport.requests)
+    paths = write_grid(grid, tmp_path / "out")
+    reads = [json.loads(line) for line in paths[3].read_text(encoding="utf-8").splitlines()]
+    assert len(reads) == 4
+    first = reads[0]
+    assert (first["model"], first["effort"], first["sample"]) == (HAIKU, "low", 0)
+    assert (first["correct"], first["extra"], first["missed"]) == (5, 0, 0)
+    assert first["net_score"] == 1.0 and len(first["events"]) == 5
+    call = first["calls"][0]
+    assert call["thinking"] == "Grid is Sunday-first."
+    assert call["request"]["thinking_display"] == "summarized"
+    assert call["response"]["content"][0]["type"] == "thinking"
+    # The kept reading parses back into the contract, so measures can be recomputed.
+    WhiteboardReading.model_validate(first["reading"])
+
+
+def test_thinking_display_changes_the_key_only_when_summarized() -> None:
+    from dataclasses import replace
+
+    from tests.extract_helpers import TODAY, tiny_image
+    from wbcal.extract.request import ClaudeRequest as Req
+
+    base = Req(model=HAIKU, effort="low", image=tiny_image(), today=TODAY, timezone="UTC")
+    assert "thinking" not in base.params()
+    assert replace(base, thinking_display="omitted").key == base.key
+    assert replace(base, thinking_display="summarized").key != base.key

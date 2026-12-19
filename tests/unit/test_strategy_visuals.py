@@ -206,3 +206,28 @@ def test_extract_escalate_above_overrides_the_threshold(
     assert result.exit_code == 0, result.output
     assert [r.effort for r in transport.requests[1:]] == ["medium", "high"]
     assert runner.invoke(app, [*args, "--escalate-above", "1.5"]).exit_code == 2
+
+
+def test_extract_as_read_does_not_crop_an_already_cropped_image_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import cv2
+
+    import wbcal.cli as cli
+    import wbcal.extract.transport as transport_module
+
+    transport = ScriptedTransport(responder(fast=good_reading()))
+    monkeypatch.setattr(transport_module, "SDKTransport", lambda _client: transport)
+    # Corners that keep the top half: right for a camera frame, wrong for an image already cut.
+    settings = Settings(_env_file=None, board_corners="0,0,1,0,1,0.5,0,0.5")  # type: ignore[call-arg]
+    monkeypatch.setattr(cli, "_client", lambda _env: (settings, None))
+    monkeypatch.chdir(tmp_path)
+    photo = tmp_path / "sent_to_claude.jpg"
+    rng = np.random.default_rng(1)
+    cv2.imwrite(str(photo), rng.integers(0, 255, size=(400, 300, 3), dtype=np.uint8))
+    args = ["extract", str(photo), "--mode", "fast", "--today", TODAY.isoformat()]
+    assert runner.invoke(app, args).exit_code == 0
+    assert runner.invoke(app, [*args, "--as-read"]).exit_code == 0
+    cropped, as_read = (r.image for r in transport.requests)
+    assert cropped.height < 300
+    assert (as_read.width, as_read.height) == (300, 400)

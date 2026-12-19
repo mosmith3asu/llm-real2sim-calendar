@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from wbcal.config import Settings, load_settings
 from wbcal.envfile import set_values
+from wbcal.vision.detector import params_from_settings
 
 if TYPE_CHECKING:
     from wbcal.rules import RenderedReading
@@ -172,7 +173,7 @@ class DemoOptions:
     env_file: Path = Path(".env")
     source: str | None = None
     """Camera override for ``wbcal capture`` (default: the configured camera)."""
-    seconds: float = 60.0
+    seconds: float = 90.0
     takes_dir: Path | None = None
     """Reuse takes recorded earlier (``<dir>/<take name>/``) instead of the camera."""
     offline: bool = False
@@ -428,9 +429,11 @@ class Demo:
             self.prompt.say(f"No recorded take {source}; skipping {take.name}.")
             return None
         self.prompt.say(f"\n=== Take {take.name} ===\n{take.instruction}")
+        wait = self.settle_seconds
         self.prompt.pause(
-            f"Start your tripod camera (clap once to sync). Press Enter, then make the edit; "
-            f"the Pi records for {self.options.seconds:g} s."
+            f"Start your tripod camera (clap once to sync). Press Enter, step out of view and "
+            f"wait {wait:g} s so the detector sees the board still first, then make the edit "
+            f"and step away; the Pi records for {self.options.seconds:g} s."
         )
         args = ["capture", str(frames), "--seconds", f"{self.options.seconds:g}"]
         if self.options.source:
@@ -441,6 +444,11 @@ class Demo:
             return None
         self.prompt.say("Recording done. Processing...")
         return frames
+
+    @property
+    def settle_seconds(self) -> float:
+        """How long to wait before editing: the detector needs one still window as reference."""
+        return params_from_settings(self.settings).stable_seconds + 5
 
     @property
     def interval(self) -> float:
@@ -602,7 +610,9 @@ class Demo:
             mode = f"tiered-{strategy}"
             save = folder / f"{strategy}_trace"
             log = folder / f"extract_{strategy}.txt"
-            args = ["extract", str(photo), "--mode", mode, "--escalate-above", "0"]
+            # The photo is the board image the take's sync already sent (cropped, filtered):
+            # --as-read stops the hand-picked corners and filters being applied a second time.
+            args = ["extract", str(photo), "--mode", mode, "--escalate-above", "0", "--as-read"]
             self.wb([*args, "--show-tiers", "--save", str(save)], log, demo_env=True)
             self.note(5, log, f"{strategy} escalation: fast and escalated readings side by side")
             found = sorted(save.glob("*.json")) if save.is_dir() else []

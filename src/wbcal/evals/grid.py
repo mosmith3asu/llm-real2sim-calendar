@@ -1,18 +1,21 @@
-"""Model x effort grid: accuracy and cost of the two-tier extractor (``wbcal eval-grid``).
+"""Model x effort grid: accuracy and cost of each model at each effort (``wbcal eval-grid``).
 
-Each cell runs the normal two-tier read (``TierMode.TIERED``) with the *first* read done by one
-model at one effort. Escalation is unchanged: the configured strategy (``model`` by default,
-docs/escalation.md) re-reads with the strong tier from settings (Opus 5.5 at its own effort). So
-the Opus row escalates Opus to Opus, which is what the default strategy would do if Opus were
-the fast tier.
+By default each cell is read on its own: one model at one effort, never escalated
+(``TierMode.FAST_ONLY``), ``repeat`` times per board, so the matrices show how each model-effort
+pair does by itself and how much its reads vary. With ``escalate=True`` each cell instead runs
+the normal two-tier read (``TierMode.TIERED``) with that model and effort as the *first* read,
+escalating with the configured strategy to the strong tier from settings.
 
 The output is two matrices, rows = models and columns = efforts:
 
 - **accuracy**: event F1 against the hand-labelled truth. An event counts as correct when its
   start date matches and its title is close enough (case, punctuation and small spelling
   differences ignored; :mod:`wbcal.evals.metrics`).
-- **cost**: mean dollars per board at standard (non-batch) prices, escalations included,
-  whether the reads were paid for now or replayed from recordings.
+- **cost**: mean dollars per board at standard (non-batch) prices (escalations included when
+  on), whether the reads were paid for now or replayed from recordings.
+
+With more than one read per board, the accuracy matrix also shows the spread of F1 between
+reads (standard deviation), and the details give the lowest and highest read.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ import csv
 import datetime as dt
 import io
 import json
+import statistics
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -71,6 +75,22 @@ class GridCell:
         return total
 
     @property
+    def read_f1s(self) -> list[float]:
+        """F1 of each read on its own (one per board per sample)."""
+        f1s = []
+        for r in self.results:
+            if r.score is not None:
+                total = Totals()
+                total.add(r.score)
+                f1s.append(total.f1)
+        return f1s
+
+    @property
+    def f1_sd(self) -> float:
+        f1s = self.read_f1s
+        return statistics.stdev(f1s) if len(f1s) > 1 else 0.0
+
+    @property
     def first_read_totals(self) -> Totals:
         """The same boards scored on the first read alone (before any escalation)."""
         total = Totals()
@@ -110,6 +130,7 @@ class GridRun:
     efforts: tuple[Effort, ...]
     repeat: int = 1
     live: bool = False
+    escalate: bool = False
     started: dt.datetime = field(default_factory=lambda: dt.datetime.now(dt.UTC))
     cells: list[GridCell] = field(default_factory=list)
 
@@ -135,6 +156,7 @@ def run_grid(
     models: Sequence[str] = GRID_MODELS,
     efforts: Sequence[Effort] = GRID_EFFORTS,
     strategy: EscalationStrategy = EscalationStrategy.MODEL,
+    escalate: bool = False,
     ledger: BudgetLedger | None = None,
     repeat: int = 1,
     max_cost_usd: float | None = None,
@@ -143,7 +165,10 @@ def run_grid(
     filters: ImageFilters | None = None,
     on_cell: Callable[[GridCell], None] | None = None,
 ) -> GridRun:
-    """Read every case with every (model, effort) first tier and score the readings.
+    """Read every case with every (model, effort) and score the readings.
+
+    Without ``escalate`` each cell is that model and effort alone; with it, the first read of
+    a two-tier read that escalates with ``strategy``.
 
     ``max_cost_usd`` caps what the whole grid may pay; cells past it report errors.
     """
@@ -155,13 +180,15 @@ def run_grid(
         efforts=tuple(efforts),
         repeat=repeat,
         live=live,
+        escalate=escalate,
     )
+    mode = TierMode.TIERED if escalate else TierMode.FAST_ONLY
     for model in models:
         for effort in efforts:
             left = None if max_cost_usd is None else max(0.0, max_cost_usd - grid.paid_usd)
             run = run_eval(
                 cases,
-                [TierMode.TIERED],
+                [mode],
                 transport,
                 cell_config(base, model, effort),
                 rules,
@@ -204,7 +231,8 @@ def _matrix(grid: GridRun, title: str, value: Callable[[GridCell], str]) -> list
 
 def _accuracy(cell: GridCell) -> str:
     t = cell.totals
-    text = f"{t.f1:.3f} ({t.tp}/{t.tp + t.fn})"
+    spread = f" ± {cell.f1_sd:.3f}" if len(cell.read_f1s) > 1 else ""
+    text = f"{t.f1:.3f}{spread} ({t.tp}/{t.tp + t.fn})"
     return text + (f", {cell.failed} failed" if cell.failed else "")
 
 
@@ -220,33 +248,47 @@ def render_grid(grid: GridRun) -> str:
     lines = [
         f"# Model x effort grid: {cfg.prompt_version} on {grid.started.date().isoformat()}",
         "",
-        f"Boards: {names} ({reads} read(s) per cell). Escalation: `{cfg.escalation.value}` "
-        f"strategy to {_label(cfg.strong.model)} at `{cfg.strong.effort}` effort when more than "
-        f"{cfg.escalate_uncertain_ratio:.0%} of events are tagged or the dates do not align.",
+        (
+            f"Boards: {names} ({reads} read(s) per cell). Escalation: `{cfg.escalation.value}` "
+            f"strategy to {_label(cfg.strong.model)} at `{cfg.strong.effort}` effort when more "
+            f"than {cfg.escalate_uncertain_ratio:.0%} of events are tagged or the dates do not "
+            "align."
+            if grid.escalate
+            else f"Boards: {names} ({reads} read(s) per cell). Each cell is one model at one "
+            "effort on its own: no escalation, no second tier."
+        ),
         "",
         *_matrix(
             grid,
-            "Accuracy (event F1; correct / labelled events in brackets)",
+            "Accuracy (event F1 over all reads"
+            + (", ± SD between reads" if grid.repeat > 1 else "")
+            + "; correct / labelled events in brackets)",
             _accuracy,
         ),
         "",
-        *_matrix(grid, "Cost per board (USD, standard prices, escalations included)", _cost),
+        *_matrix(
+            grid,
+            "Cost per board (USD, standard prices"
+            + (", escalations included)" if grid.escalate else ", one read)"),
+            _cost,
+        ),
         "",
         "### Details",
         "",
-        "| Model | Effort | F1 | Precision | Recall | First-read F1 | Time accuracy "
-        "| Escalated | Cost per board | Latency per board |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| Model | Effort | F1 | Precision | Recall | Worst / best read | First-read F1 "
+        "| Time accuracy | Escalated | Cost per board | Latency per board |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for cell in grid.cells:
         if not cell.read:
             reason = next((r.error for r in cell.results if r.error), "no reads")
-            lines.append(f"| {_label(cell.model)} | {cell.effort} | n/a ({reason}) |||||||| ")
+            lines.append(f"| {_label(cell.model)} | {cell.effort} | n/a ({reason}) ||||||||| ")
             continue
-        t, first = cell.totals, cell.first_read_totals
+        t, first, f1s = cell.totals, cell.first_read_totals, cell.read_f1s
         lines.append(
             f"| {_label(cell.model)} | {cell.effort} | {t.f1:.3f} | {t.precision:.3f} "
-            f"| {t.recall:.3f} | {first.f1:.3f} | {t.time_accuracy:.0%} "
+            f"| {t.recall:.3f} | {min(f1s):.3f} / {max(f1s):.3f} | {first.f1:.3f} "
+            f"| {t.time_accuracy:.0%} "
             f"| {cell.escalated}/{len(cell.read)} | ${cell.cost_per_board:.4f} "
             f"| {cell.latency_s:.1f} s |"
         )
@@ -279,6 +321,8 @@ def grid_rows(grid: GridRun) -> list[dict[str, Any]]:
                 "correct": t.tp,
                 "extra": t.fp,
                 "missed": t.fn,
+                "f1_sd": round(cell.f1_sd, 4),
+                "f1_per_read": [round(f, 4) for f in cell.read_f1s],
                 "first_read_f1": round(first.f1, 4),
                 "time_accuracy": round(t.time_accuracy, 4),
                 "escalated": cell.escalated,
@@ -321,9 +365,12 @@ def write_grid(grid: GridRun, folder: Path) -> list[Path]:
         "models": list(grid.models),
         "efforts": list(grid.efforts),
         "cases": [c.name for c in grid.cases],
-        "strategy": grid.config.escalation.value,
+        "escalate": grid.escalate,
+        "repeat": grid.repeat,
+        "strategy": grid.config.escalation.value if grid.escalate else None,
         "strong_tier": {"model": grid.config.strong.model, "effort": grid.config.strong.effort},
         "accuracy_f1": matrix(lambda c: c.totals.f1),
+        "accuracy_f1_sd": matrix(lambda c: c.f1_sd),
         "cost_per_board_usd": matrix(lambda c: c.cost_per_board),
         "cells": grid_rows(grid),
     }

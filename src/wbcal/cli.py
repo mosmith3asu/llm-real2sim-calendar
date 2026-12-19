@@ -763,8 +763,16 @@ def eval_grid(
     ] = None,
     strategy: Annotated[
         str,
-        typer.Option("--strategy", help="Escalation strategy: model (default), effort or region."),
+        typer.Option("--strategy", help="With --escalate: model (default), effort or region."),
     ] = "model",
+    escalate: Annotated[
+        bool,
+        typer.Option(
+            "--escalate",
+            help="Run each cell as the first read of a two-tier read that may escalate. "
+            "Default: each model-effort pair on its own, never escalated.",
+        ),
+    ] = False,
     fixtures: Annotated[
         Path, typer.Option("--fixtures", help="Recorded responses folder.")
     ] = DEFAULT_FIXTURES,
@@ -794,11 +802,12 @@ def eval_grid(
     ] = None,
     env_file: Annotated[Path, typer.Option("--env-file")] = Path(".env"),
 ) -> None:
-    """Accuracy and cost of every model x effort first read, with default escalation.
+    """Accuracy and cost of every model x effort pair, each read on its own.
 
-    Prints two 3x3 matrices (rows: Haiku, Sonnet, Opus; columns: low, medium, high effort). The
-    first read uses the cell's model and effort; escalation uses the strong tier from settings.
-    Replays recordings unless --record is given.
+    Prints two 3x3 matrices (rows: Haiku, Sonnet, Opus; columns: low, medium, high effort). Each
+    cell is that model at that effort with no escalation; use --repeat to see how reads vary.
+    With --escalate each cell is instead the first read of a two-tier read. Replays recordings
+    unless --record is given.
     """
     from typing import cast
 
@@ -869,8 +878,9 @@ def eval_grid(
         first_reads = sum(cost_of(ESTIMATE_USAGE, m) for m in models) * len(efforts)
         typer.echo(
             f"Recording up to {len(models) * len(efforts)} cells x {len(cases) * repeat} "
-            f"read(s); rough first-read estimate ${first_reads * len(cases) * repeat:.2f} "
-            f"plus escalations, capped at ${max_cost:.2f}."
+            f"read(s); rough estimate ${first_reads * len(cases) * repeat:.2f}"
+            + (" plus escalations" if escalate else "")
+            + f", capped at ${max_cost:.2f}."
         )
 
     def progress(cell: GridCell) -> None:
@@ -890,6 +900,7 @@ def eval_grid(
         models=models,
         efforts=cast("tuple[Effort, ...]", efforts),
         strategy=escalation,
+        escalate=escalate,
         ledger=ledger,
         repeat=repeat,
         max_cost_usd=max_cost if record else None,

@@ -23,7 +23,7 @@ from wbcal.extract.transport import TransportResult
 from wbcal.prompts import DEFAULT_PROMPT
 from wbcal.rules import ReadContext, RuleConfig, render_reading
 
-StopReason = Literal["end_turn", "max_tokens", "refusal"]
+StopReason = Literal["end_turn", "max_tokens", "refusal", "schema_enforcement_failed"]
 
 
 def fake_message(
@@ -37,13 +37,13 @@ def fake_message(
 ) -> Message:
     """A ``Message`` as the API would return it for ``reading`` (or for raw ``text``)."""
     text = reading if isinstance(reading, str) else reading.model_dump_json()
-    return Message(
+    message = Message(
         id="msg_fake",
         type="message",
         role="assistant",
         model=model,
         content=[TextBlock(type="text", text=text)],
-        stop_reason=stop_reason,
+        stop_reason="end_turn",
         stop_sequence=None,
         usage=Usage(
             input_tokens=input_tokens,
@@ -52,6 +52,8 @@ def fake_message(
             cache_creation_input_tokens=0,
         ),
     )
+    # model_copy doesn't validate: schema_enforcement_failed is newer than the pinned SDK.
+    return message.model_copy(update={"stop_reason": stop_reason})
 
 
 Responder = Callable[[ClaudeRequest], Message]

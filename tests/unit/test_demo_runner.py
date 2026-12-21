@@ -165,6 +165,8 @@ def test_full_run_files_every_segment(tmp_path: Path, env: Path) -> None:
         "tiered-region",
     ]
     assert all(_option(c, "--escalate-above") == "0" and "--show-tiers" in c for c in extracts)
+    # The photo is the image the take already sent, so corners and filters aren't applied again.
+    assert all("--as-read" in c for c in extracts)
     for name in ("overlay_model.png", "overlay_effort.png", "overlay_region.png",
                  "overlay_region_cells.png", "cost_by_strategy.png"):  # fmt: skip
         assert (messy / name).is_file(), name

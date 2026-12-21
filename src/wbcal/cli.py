@@ -400,6 +400,14 @@ def extract(
             help="Apply the tuned image filters (WBCAL_IMAGE_FILTERS_FILE), as the live loop does.",
         ),
     ] = True,
+    as_read: Annotated[
+        bool,
+        typer.Option(
+            "--as-read",
+            help="The photo is an image Claude already read (data/runtime/images/): send it "
+            "as it is, with no board crop and no filters, so they aren't applied twice.",
+        ),
+    ] = False,
     env_file: Annotated[Path, typer.Option("--env-file")] = Path(".env"),
 ) -> None:
     """Read one photo with Claude (a live call that costs money) and print the events."""
@@ -433,11 +441,16 @@ def extract(
         trace_dir=save,
     )
     day = dt.date.fromisoformat(today) if today else dt.datetime.now(settings.tz).date()
-    filters = _load_image_filters(settings.image_filters_path) if use_filters else None
+    filters = (
+        _load_image_filters(settings.image_filters_path) if use_filters and not as_read else None
+    )
     try:
-        image = prepare_image(
-            photo, crop=settings.board_crop, corners=settings.board_corners, filters=filters
-        )
+        if as_read:
+            image = prepare_image(photo, find_board=False)
+        else:
+            image = prepare_image(
+                photo, crop=settings.board_crop, corners=settings.board_corners, filters=filters
+            )
         if image.filters:
             typer.echo(f"Image filters: {image.filters}", err=as_json)
         result = extractor.extract(image, day)
@@ -1159,7 +1172,7 @@ def demo(
     ] = None,
     seconds: Annotated[
         float, typer.Option("--seconds", min=5, help="Length of each recorded take.")
-    ] = 60.0,
+    ] = 90.0,
     takes: Annotated[
         Path | None,
         typer.Option("--takes", help="Reuse takes recorded earlier (a previous run's takes/)."),

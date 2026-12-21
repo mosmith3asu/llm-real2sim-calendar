@@ -19,8 +19,10 @@ It stops the `wbcal` service while it needs the camera (asking first) and starts
 the end. Each take works the same way:
 
 1. It tells you what to change on the board. Start your tripod camera and clap once.
-2. Press Enter. The camera records for `--seconds` (60 by default) while you make the edit and
-   step away.
+2. Press Enter and stay out of view for the stable window plus 5 s (20 s on the `medium`
+   sensitivity; the prompt says how long). The detector needs one still view of the board
+   before the edit, or it only reports an `initial` read and never a `change`. Then make the
+   edit and step away. The camera records for `--seconds` (90 by default).
 3. The frames are replayed through `wbcal detect` (debug video, CSV, chart) and, after you
    confirm, through `wbcal run` against the real calendar with the same frames, so the board
    footage, detector output, Claude call and calendar change all come from one take.
@@ -88,6 +90,7 @@ Each is a normal command you can also run by hand.
 | `WBCAL_SAVE_READINGS=true` (live run) or `wbcal extract <photo> --save DIR` | A reading trace per photo in `data/runtime/readings/`: the request (model, effort, prompt version and digest, the date context after the cached prefix), every call's stop reason, tokens and cost, the reading used, and the fast reading it replaced. Deleted with the photos after `WBCAL_KEEP_IMAGES_DAYS`. |
 | `wbcal extract <photo> --show-tiers` | Fast and escalated readings in two columns with their costs and the escalation reason |
 | `wbcal extract <photo> --mode tiered-region --escalate-above 0 --save DIR` | Force one escalation strategy on one photo (`tiered-model`, `tiered-effort`, `tiered-region`); `--escalate-above 0` escalates if anything is tagged |
+| `wbcal extract <image> --as-read ...` | The photo is an image Claude already read (`data/runtime/images/`): send it as it is, without applying the board corners and filters again |
 | `wbcal overlay <photo> <trace or reading.json> --out o.png [--grid x,y,w,h] [--fast]` | The grid, each cell's resolved date and each event drawn on the photo, coloured clear, `[?]`, `[!]` or not synced |
 | `wbcal overlay <photo> <region trace> --out o.png --region` | The cells a region escalation re-read (magenta), the crop box it sent (dashed), and the crop enlarged in a side panel |
 | `wbcal plot-cost <trace>... --out c.png` | One bar per reading: dollars split into cache read, cache write, input and output tokens |

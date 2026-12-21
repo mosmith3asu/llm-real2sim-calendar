@@ -286,3 +286,15 @@ def test_cli_demo_architecture_only(
     assert adrs.startswith("0001-llm-reads-code-decides.md: ")
     assert "template" not in adrs
     assert (tmp_path / ".env.demo").is_file()
+
+
+def test_eval_replay_ignores_the_users_settings(tmp_path: Path, env: Path) -> None:
+    # Recordings match default settings; the user's .env (models, effort, filters) would
+    # change every request, so the replay found no recording and read no board.
+    demo, fake, _ = _demo(tmp_path, env, segments=frozenset({7}), offline=True)
+    demo.run()
+    (replay,) = [c for c in fake.calls if c[2:3] == ["eval"]]
+    settings_file = Path(_option(replay, "--env-file"))
+    assert settings_file != env
+    assert replay.count("--env-file") == 1
+    assert "WBCAL_" not in settings_file.read_text()

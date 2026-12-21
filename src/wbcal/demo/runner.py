@@ -658,7 +658,15 @@ class Demo:
         if (repo / "tests" / "data" / "recorded").is_dir() and self.prompt.confirm(
             "Replay the recorded eval set (free, takes a minute or two)?", True
         ):
-            self.wb(["eval", "--mode", "tiered"], folder / "eval_replay.txt")
+            # The recordings were made with default settings; this Pi's .env (models, effort,
+            # threshold, filters) would change every request, so no recording would match.
+            defaults = folder / "eval_defaults.env"
+            defaults.write_text("# Empty on purpose: the eval replay uses default settings.\n")
+            self.wb(
+                ["eval", "--mode", "tiered", "--env-file", str(defaults)],
+                folder / "eval_replay.txt",
+                env=False,
+            )
             self.note(7, folder / "eval_replay.txt", "Eval replay from recorded responses (free)")
 
     # ------------------------------------------------------------------ calendar

@@ -36,6 +36,7 @@ def test_cost_counts_every_token_kind() -> None:
     )
     assert cost_of(usage, "claude-opus-5-5") == pytest.approx(4 + 20 + 5 + 0.2)
     assert cost_of(usage, "claude-opus-5-5", batch=True) == pytest.approx((4 + 20 + 5 + 0.2) / 2)
+    assert cost_of(usage, "claude-opus-5-6") == pytest.approx(4 + 20 + 5 + 0.2)
 
 
 def test_unknown_model_has_no_silent_price() -> None:

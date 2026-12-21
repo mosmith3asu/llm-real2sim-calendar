@@ -476,6 +476,10 @@ def parse_output[Out: (WhiteboardReading, RegionReading)](
         raise RefusalError(f"Claude declined to read the board (category: {category})", attempts)
     if message.stop_reason == "max_tokens":
         raise TruncatedError("the reading was cut off at max_tokens", attempts)
+    # Opus 5.6 / Sonnet 5.6 stop here when the output never matched the schema; the text is
+    # not a reading. (Compared as a string: the pinned SDK's StopReason predates it.)
+    if str(message.stop_reason) == "schema_enforcement_failed":
+        raise InvalidOutputError("the output never matched the reading schema", attempts)
     try:
         # The SDK types ``output_format`` as an instance of the type; ``messages.parse`` casts too.
         parsed = parse_response(output_format=cast(Any, output), response=message)

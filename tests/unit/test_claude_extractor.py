@@ -150,6 +150,11 @@ def test_failed_escalation_keeps_the_fast_reading() -> None:
         (fake_message("I can't help with that.", stop_reason="refusal"), RefusalError),
         (fake_message('{"layout": {"descr', stop_reason="max_tokens"), TruncatedError),
         (fake_message('{"layout": 3}'), InvalidOutputError),
+        (
+            # Even text that parses is not a reading when the schema wasn't enforced.
+            fake_message(good_reading(), stop_reason="schema_enforcement_failed"),
+            InvalidOutputError,
+        ),
     ],
 )
 def test_unusable_responses_raise_and_are_still_charged(message: object, error: type) -> None:

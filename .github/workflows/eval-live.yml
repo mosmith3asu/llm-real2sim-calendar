@@ -19,6 +19,22 @@ on:
         description: "Run ID whose recordings to start from (replayed for free); blank for none"
         default: ""
         required: false
+      effort_fast:
+        description: "Effort of the fast model (Haiku)"
+        default: "medium"
+        required: true
+      model_strong:
+        description: "Strong model"
+        default: "claude-opus-5-5"
+        required: true
+      effort_strong:
+        description: "Effort of the strong model"
+        default: "high"
+        required: true
+      strong_every:
+        description: "Strong-only mode reads every Nth synthetic board (1 = all; costs more)"
+        default: "5"
+        required: true
 
 permissions:
   contents: read
@@ -53,11 +69,16 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           MODES: ${{ inputs.modes }}
           MAX_COST: ${{ inputs.max_cost }}
+          STRONG_EVERY: ${{ inputs.strong_every }}
+          WBCAL_EFFORT_FAST: ${{ inputs.effort_fast }}
+          WBCAL_MODEL_STRONG: ${{ inputs.model_strong }}
+          WBCAL_EFFORT_STRONG: ${{ inputs.effort_strong }}
         run: |
           args=()
           for m in $MODES; do args+=(--mode "$m"); done
           uv run wbcal eval --record --batch --max-cost "$MAX_COST" "${args[@]}" \
-            --details --report-dir docs/evals --plots docs/evals/plots
+            --dataset tests/data/real --dataset tests/data/synthetic --dataset test_cases \
+            --strong-every "$STRONG_EVERY" --details --report-dir docs/evals --plots docs/evals/plots
       - name: Upload report and recordings
         uses: actions/upload-artifact@v4
         with:

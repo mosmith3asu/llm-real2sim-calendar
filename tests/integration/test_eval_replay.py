@@ -19,6 +19,7 @@ from typer.testing import CliRunner
 
 from tests.extract_helpers import misaligned
 from tests.factories import sample_board_reading
+from wbcal.budget import cost_of
 from wbcal.cli import app
 from wbcal.config import Settings
 from wbcal.contract import WhiteboardReading
@@ -26,6 +27,7 @@ from wbcal.evals.batch import record_batch
 from wbcal.evals.cases import EvalCase, load_cases
 from wbcal.evals.runner import DEFAULT_MODES, run_eval
 from wbcal.extract import ExtractorConfig, TierMode
+from wbcal.extract.claude import ESTIMATE_USAGE
 from wbcal.extract.fakes import ScriptedTransport, fake_message
 from wbcal.extract.image import prepare_image
 from wbcal.extract.request import ClaudeRequest
@@ -172,8 +174,9 @@ def test_batch_records_first_reads_under_the_live_keys(tmp_path: Path) -> None:
     batches = FakeBatches(lambda key: None if key == failing else _responder(truths)(by_key[key]))
     client: Any = SimpleNamespace(messages=SimpleNamespace(batches=batches))
     store = FixtureStore(tmp_path)
-    count = record_batch(requests, client, store, sleep=batches.sleeps.append)
-    assert count == 2
+    outcome = record_batch(requests, client, store, sleep=batches.sleeps.append)
+    assert outcome.recorded == 2
+    assert outcome.cost_usd > 0
     assert batches.sleeps == [30.0]
     assert [store.has(r.key) for r in requests] == [True, True, False]
     replayed = store.load(requests[0].key)
@@ -181,6 +184,41 @@ def test_batch_records_first_reads_under_the_live_keys(tmp_path: Path) -> None:
     # Already-recorded requests are not sent again.
     record_batch(requests, client, store, sleep=batches.sleeps.append)
     assert [item["custom_id"] for item in batches.submitted] == [failing]
+
+
+def test_batches_stop_at_the_cost_cap(tmp_path: Path) -> None:
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+    rules = RuleConfig.from_settings(settings)
+    config = ExtractorConfig.from_settings(settings)
+    cases = load_cases(DATASETS, rules)[1:5]
+    truths = _truths(cases)
+    requests = [
+        ClaudeRequest(
+            model=tier.model,
+            effort=tier.effort,
+            image=prepare_image(c.image),
+            today=c.today,
+            timezone=config.timezone,
+        )
+        for tier in (config.strong, config.fast)
+        for c in cases
+    ]
+    by_key = {r.key: r for r in requests}
+    batches = FakeBatches(lambda key: _responder(truths)(by_key[key]))
+    client: Any = SimpleNamespace(messages=SimpleNamespace(batches=batches))
+    store = FixtureStore(tmp_path)
+    one_strong = cost_of(ESTIMATE_USAGE, config.strong.model, batch=True)
+
+    nothing = record_batch(requests, client, store, sleep=lambda _s: None, max_cost_usd=0.0)
+    assert (nothing.recorded, nothing.skipped, batches.submitted) == (0, 8, [])
+
+    # The four cheap reads go first; the budget left covers fewer than four strong ones.
+    capped = record_batch(
+        requests, client, store, sleep=lambda _s: None, max_cost_usd=one_strong * 1.5, chunk=4
+    )
+    assert all(store.has(r.key) for r in requests if r.model == config.fast.model)
+    assert 0 < capped.skipped < 4
+    assert capped.cost_usd <= one_strong * 1.5
 
 
 def test_details_trace_each_mismatch(recorded: tuple[Path, list[EvalCase]]) -> None:

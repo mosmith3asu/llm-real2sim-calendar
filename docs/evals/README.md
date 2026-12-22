@@ -32,7 +32,8 @@ it (say so in the PR; it costs money). `--rerecord` replaces existing recordings
 
 `--record` needs `ant auth login` or `ANTHROPIC_API_KEY`. Every call is charged to the same
 monthly ledger as the live loop (`WBCAL_MONTHLY_BUDGET_USD`, default $10), and `--max-cost`
-(default $3) stops a single run early.
+(default $3) stops a single run early. Batched first reads go out 20 at a time and count toward
+the same cap.
 
 ### Expected cost of a full run
 

@@ -80,6 +80,8 @@ class EvalRun:
     live: bool = False
     started: dt.datetime = field(default_factory=lambda: dt.datetime.now(dt.UTC))
     results: list[CaseResult] = field(default_factory=list)
+    batch_usd: float = 0.0
+    """Paid for batched first reads, whose recordings this run then replays."""
 
     def for_mode(self, mode: TierMode, sample: int | None = 0) -> list[CaseResult]:
         return [
@@ -88,7 +90,7 @@ class EvalRun:
 
     @property
     def paid_usd(self) -> float:
-        return sum(r.paid_usd for r in self.results)
+        return self.batch_usd + sum(r.paid_usd for r in self.results)
 
 
 def default_strong_subset(cases: Sequence[EvalCase], every: int = 5) -> set[str]:
@@ -116,13 +118,21 @@ def run_eval(
     run_id: str = "",
     on_result: Callable[[CaseResult], None] | None = None,
     filters: ImageFilters | None = None,
+    batch_usd: float = 0.0,
 ) -> EvalRun:
     """Read every case in every mode ``repeat`` times and score the readings.
 
     ``filters`` are the image filters applied to every board (``wbcal eval --filters``).
     """
     ordered = tuple(m for m in MODE_ORDER if m in modes)
-    run = EvalRun(config=config, modes=ordered, cases=tuple(cases), repeat=repeat, live=live)
+    run = EvalRun(
+        config=config,
+        modes=ordered,
+        cases=tuple(cases),
+        repeat=repeat,
+        live=live,
+        batch_usd=batch_usd,
+    )
     images: dict[str, BoardImage] = {}
     for sample in range(repeat):
         for mode in ordered:

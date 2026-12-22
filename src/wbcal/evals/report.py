@@ -55,17 +55,17 @@ def _row(mode: TierMode, results: Sequence[CaseResult]) -> str:
     esc = _pct(escalated / len(ok)) if mode.is_tiered and ok else "-"
     return (
         f"| {MODE_LABEL[mode]} | {len(ok)}/{boards}{f' ({failed} failed)' if failed else ''} "
-        f"| {t.f1:.3f} | {t.precision:.3f} | {t.recall:.3f} | {_pct(t.date_accuracy)} "
-        f"| {t.dates_exact}/{t.cases} | {t.title_similarity:.1f} | {_pct(t.time_accuracy)} "
-        f"| {tag_p:.2f} / {tag_r:.2f} | {esc} | ${cost:.4f} | {latency:.1f} s |"
+        f"| {t.f1:.3f} | {t.net_score:.3f} | {t.precision:.3f} | {t.recall:.3f} "
+        f"| {_pct(t.date_accuracy)} | {t.dates_exact}/{t.cases} | {t.title_similarity:.1f} "
+        f"| {_pct(t.time_accuracy)} | {tag_p:.2f} / {tag_r:.2f} | {esc} | ${cost:.4f} | {latency:.1f} s |"
     )
 
 
 SUMMARY_HEADER = (
-    "| Mode | Boards read | F1 | Precision | Recall | Date accuracy | All dates anchored "
+    "| Mode | Boards read | F1 | Score | Precision | Recall | Date accuracy | All dates anchored "
     "| Title similarity | Time accuracy | Tag precision / recall | Escalated | Cost per board "
     "| Latency per board |\n"
-    "|---|---|---|---|---|---|---|---|---|---|---|---|---|"
+    "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"
 )
 
 
@@ -94,7 +94,8 @@ def render_report(run: EvalRun, *, details: bool = False) -> str:
         "",
         "Events are compared after the item rules (what would land in the calendar). Cost per "
         "board is at standard prices from the recorded `usage`, so modes compare fairly even "
-        "when calls were replayed or batched.",
+        "when calls were replayed or batched. Score = (TP - FP - FN) / N, where N is the number "
+        "of events on the boards.",
         "",
         SUMMARY_HEADER,
     ]

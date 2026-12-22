@@ -57,7 +57,8 @@ def _row(mode: TierMode, results: Sequence[CaseResult]) -> str:
         f"| {MODE_LABEL[mode]} | {len(ok)}/{boards}{f' ({failed} failed)' if failed else ''} "
         f"| {t.f1:.3f} | {t.net_score:.3f} | {t.precision:.3f} | {t.recall:.3f} "
         f"| {_pct(t.date_accuracy)} | {t.dates_exact}/{t.cases} | {t.title_similarity:.1f} "
-        f"| {_pct(t.time_accuracy)} | {tag_p:.2f} / {tag_r:.2f} | {esc} | ${cost:.4f} | {latency:.1f} s |"
+        f"| {_pct(t.time_accuracy)} | {tag_p:.2f} / {tag_r:.2f} | {esc} "
+        f"| ${cost:.4f} | {latency:.1f} s |"
     )
 
 

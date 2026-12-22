@@ -100,6 +100,12 @@ Measured on the scenarios: a new word or short event covers about 0.3-0.5% of th
 sticky note 0.6%, erasing a short event 0.3-0.4%, a single digit 0.08%; noise, people and
 lighting leave 0%.
 
+A camera that refocuses after someone steps away moves the picture by a pixel or two, enough to
+light up every grid line. So when a still frame looks changed, the last-read frame is first lined
+up with it ([ADR 0013](adr/0013-align-before-comparing.md)). On a recorded take of one sticky note
+going up, the changed area drops from 15.3% to 0.6%: just the note. Shifts over 1% of the board
+width are not corrected; if the camera or board moves that far, run `board select` again.
+
 The detector works on a copy warped to 640 px wide. Claude gets the same region cut from the
 camera frame at full resolution (`ChangeDetector.full_board`), capped at 1568 px by
 `prepare_image`.

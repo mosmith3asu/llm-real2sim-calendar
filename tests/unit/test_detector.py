@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import cv2
 import numpy as np
 import pytest
 
@@ -10,6 +11,7 @@ from wbcal.vision.detector import (
     ChangeDetector,
     DetectorParams,
     Reason,
+    align_reference,
     normalize_board,
     params_for,
     params_from_settings,
@@ -121,3 +123,50 @@ def test_decision_carries_crop_and_mask() -> None:
 @pytest.mark.parametrize("reason", list(Reason))
 def test_only_initial_and_change_fire(reason: Reason) -> None:
     assert reason.fires is (reason in {Reason.INITIAL, Reason.CHANGE})
+
+
+def _written_board() -> np.ndarray:
+    """A grid with some writing, so the picture has detail for the alignment to hold on to."""
+    board = _board()
+    for i in range(6):
+        board[80 + 60 * i : 98 + 60 * i, 100 + 80 * i : 140 + 80 * i] = (30, 30, 200)
+    return board
+
+
+def _refocused(image: np.ndarray, scale: float = 1.004, shift: float = 1.0) -> np.ndarray:
+    """The same scene after the lens moved: slightly bigger, about 1-2 px off at the edges."""
+    h, w = image.shape[:2]
+    matrix = np.float32([[scale, 0, shift - w * (scale - 1) / 2], [0, scale, -h * (scale - 1) / 2]])
+    return cv2.warpAffine(image, matrix, (w, h), borderMode=cv2.BORDER_REPLICATE)
+
+
+def test_a_refocused_camera_is_not_a_change() -> None:
+    board = _written_board()
+    reasons = _run([board] * 4 + [_refocused(board)] * 6)
+    assert Reason.CHANGE not in reasons
+    assert reasons[-1] is Reason.NO_CHANGE
+
+
+def test_only_the_new_note_is_marked_after_a_refocus() -> None:
+    before = _written_board()
+    after = before.copy()
+    after[310:350, 330:390] = (60, 230, 240)  # a yellow sticky note
+    detector = ChangeDetector(FAST)
+    decisions = [detector.update(f) for f in _frames([before] * 4 + [_refocused(after)] * 6)]
+    fired = [d for d in decisions if d.reason is Reason.CHANGE]
+    assert len(fired) == 1
+    mask = fired[0].change_mask.copy()
+    assert mask[330, 360] == 255
+    mask[295:365, 315:405] = 0  # the note and its grown edge
+    assert not mask.any()
+
+
+def test_a_moved_camera_is_not_aligned_away() -> None:
+    board = normalize_board(_written_board())
+    moved = np.roll(board, 25, axis=1)
+    assert align_reference(board, moved) is None
+
+
+def test_an_unrelated_picture_is_not_aligned() -> None:
+    blank = np.full((480, 640), 200, dtype=np.uint8)
+    assert align_reference(blank, normalize_board(_written_board())) is None

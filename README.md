@@ -7,20 +7,31 @@ later. No markers, templates or special layout on the board.
 
 [![CI](https://github.com/mosmith3asu/llm-real2sim-calendar/actions/workflows/ci.yml/badge.svg)](https://github.com/mosmith3asu/llm-real2sim-calendar/actions/workflows/ci.yml)
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)
-![tests](https://img.shields.io/badge/tests-763%20passing-brightgreen)
+![tests](https://img.shields.io/badge/tests-771%20passing-brightgreen)
 ![coverage](https://img.shields.io/badge/coverage-93%25-brightgreen)
 ![mypy strict](https://img.shields.io/badge/mypy-strict-blue)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 <p align="center">
-  <img src="docs/images/demo.gif" width="640"
-       alt="A sticky note is added to the whiteboard; the detector waits for the board to be still, Claude reads it, and a Dentist event is created in Google Calendar">
+  <a href="https://youtu.be/8EWYM9dkxX8">
+    <img src="docs/images/video_thumbnail.jpg" width="640"
+         alt="Watch the two-minute demo video on YouTube: a whiteboard calendar synced to Google Calendar">
+  </a>
+  <br>
+  <b><a href="https://youtu.be/8EWYM9dkxX8">Watch the 2-minute demo</a></b>
+</p>
+
+Two clips from it, real takes on the Pi, sped up. First, a sticky note goes up and exactly one
+read is sent. Then three messy events are written, and each lands on the right day:
+
+<p align="center">
+  <img src="docs/images/demo.webp" width="860"
+       alt="Animation: the change detector ignores a person at the board, highlights only the new sticky note and sends one read after 15 still seconds; then three handwritten events appear in Google Calendar">
 </p>
 
 ![The real whiteboard next to the Google Calendar month that wbcal wrote from it](docs/images/hero.jpg)
 
-> **Status:** working end to end on a Raspberry Pi with a USB webcam, syncing a real board. The
-> accuracy and cost experiments below are ongoing; results still to come are marked _pending_.
+> **Status:** v1.0. It runs end to end on a Raspberry Pi with a USB webcam and syncs a real board.
 
 ## Contents
 
@@ -52,17 +63,23 @@ wbcal keeps the board as the source of truth and mirrors it to Google Calendar:
 - **Safe to leave running.** It only edits events it created, on a calendar you choose. Mass
   deletes and empty readings wait for a second reading that agrees. It stops at a monthly
   budget ($10 by default).
-- **Cheap.** OpenCV decides *when* to look, so Claude is called once per real edit, never for
-  someone walking past. A typical read costs about one cent.
+- **Cheap by design.** OpenCV decides *when* to look, so Claude is called once per real edit, not
+  for someone walking past. A low-cost model reads first: about one cent for a dense real board.
+  A second read by a stronger model happens only when the first looks shaky, and costs about
+  19 cents on that board.
 
 ## How it works
+
+![Overview: the Pi camera and OpenCV capture a stable change, Claude reads the board and escalates when uncertain, and Python code syncs Google Calendar behind guards](docs/images/overview.png)
+
+The same steps on a real edit, a "Dentist 3:30pm" sticky note:
 
 ![Six-step pipeline with real images: camera frame, change mask, board crop, Claude's reading drawn on the board, the diff plan, and the Google Calendar result](docs/images/pipeline.jpg)
 
 1. **Camera.** A Raspberry Pi webcam takes two frames a second.
-2. **Change detection (OpenCV).** Frames are compared with the last board that was read. A read
-   fires only when ink changed and the board has been still for 15 s, so hands and bodies never
-   trigger a call. Sensitivity presets are tuned on scripted scenarios
+2. **Change detection (OpenCV).** Each frame is lined up with the last board that was read, then
+   compared. A read fires only when the board changed and has been still for 15 s, so the detector
+   waits while someone is moving in front of it. Sensitivity presets are tuned on scripted scenarios
    ([vision docs](docs/vision.md)).
 3. **Board crop.** The board region (four corners picked once in a browser with
    `wbcal board select`) is deskewed, resized and optionally cleaned with
@@ -78,20 +95,18 @@ wbcal keeps the board as the source of truth and mirrors it to Google Calendar:
 6. **Google Calendar.** A calendar MCP server applies the plan; events carry a private
    `wbcal` tag so user-made events are never touched.
 
-The orchestration is a LangGraph state graph with SQLite checkpoints, so a crash or reboot
-resumes mid-sync instead of double-writing:
+**The contract.** Claude has to fill in a typed Pydantic model, so nothing downstream parses free
+text:
 
-```mermaid
-flowchart LR
-    A[Camera<br/>Pi webcam] -->|stable change| B[OpenCV<br/>change detection]
-    B --> C[Board crop<br/>+ filters]
-    C --> D[Claude API<br/>fast tier]
-    D -->|shaky reading| E[Escalation<br/>model / effort / region]
-    D -->|WhiteboardReading| F[Diff engine<br/>+ guards]
-    E -->|WhiteboardReading| F
-    F -->|ChangePlan| G[Calendar MCP server]
-    G --> H[(Google Calendar)]
-```
+![The Dentist sticky note next to the BoardEvent fields Claude returned: title, raw text, start date, start time, legibility and confidence](docs/images/contract.png)
+
+**The checks.** Python decides whether the dates fit a real calendar, which titles get a `[?]` or
+`[!]` tag, and when to ask for a second read:
+
+![Extraction flow from a changed board to a checked reading, with the meaning of the uncertain and unreadable tags](docs/images/reading_check.png)
+
+The orchestration is a LangGraph state graph with SQLite checkpoints, so a crash or reboot
+resumes mid-sync instead of double-writing.
 
 Full flowchart of the read, with every check: [docs/extraction.md](docs/extraction.md).
 
@@ -115,10 +130,13 @@ date, title close enough after normalising). From the matches:
 
 | | |
 |---|---|
-| Best Score on the real board | **0.920** (Opus 5.5, medium effort) |
-| Cheapest read | **$0.008** per board (Haiku 5.5, low effort, Score 0.655) |
-| Best value for a second read | **Sonnet 5.5 medium**: 97% of the best Score at half its price |
-| Escalation by effort vs by model | Same fixes for **1/23 of the cost** (51 eval boards) |
+| Most accurate on 52 boards | Opus 5.6 on every read: Score **0.948**, 6.0¢ per board |
+| Cheapest on 52 boards | Haiku 5.5 alone: Score **0.881**, **0.25¢** per board |
+| Best middle ground | Haiku first, Opus 5.6 re-reads the shaky ones: Score **0.903**, 0.94¢ per board |
+| One dense real board, 9 model and effort pairs | Sonnet 5.5 medium gets 97% of the best Score at half its price |
+| Lining frames up before comparing | One sticky note: false change cut from 15.3% to **0.6%** of the board |
+
+![Score against cost per board for five ways of reading 52 boards](docs/images/eval_cost_vs_score.png)
 
 ### Experiment 1: model × effort
 
@@ -150,16 +168,16 @@ The left map is accuracy. The right map divides each pair's Score gain over the 
 - **High effort does not always help.** Sonnet high equals Sonnet medium, and Opus high is below
   Opus medium.
 
-**Recommendation for the two tiers**
+**What this board suggests for the two tiers**
 
-| Tier | Runs | Recommended | Why |
+| Tier | Runs | Suggested | Why |
 |---|---|---|---|
 | Fast | every read | **Haiku 5.5, high effort** | Best Haiku Score (0.805, F1 0.941) for about 1.1¢ a read; the 0.3¢ over medium is spent on every read but buys the most accuracy per cent of any upgrade from medium. |
 | Strong | escalations only | **Sonnet 5.5, medium effort** | 0.897 for about 10¢, on the frontier; Opus adds 0.023 for another 10¢ per escalation. |
 
-The shipped defaults are still Haiku medium and Opus high. Changing them waits for the larger
-eval set (more boards and an escalation run, below), because one board and three reads per cell
-is a small sample: several cells differ by less than one event per read.
+The shipped defaults are still Haiku medium and Opus 5.5 high. One board and three reads per cell
+is a small sample (several cells differ by less than one event per read), and this exact pair has
+not been run on the 52 boards, so the defaults stay until an eval report supports a change.
 
 ### Experiment 2: escalation strategies
 
@@ -168,49 +186,44 @@ When the fast reading looks shaky (the dates do not line up, more than 20% of ev
 opinion. *When* to escalate is fixed; *what the escalation does* is the strategy
 ([docs/escalation.md](docs/escalation.md), [ADR 0011](docs/adr/0011-escalation-strategies.md)):
 
-```mermaid
-flowchart LR
-    R[Fast read<br/>Haiku] --> Q{Shaky?<br/>dates fail, >20% tagged,<br/>or guard trips}
-    Q -->|no| OK[Use fast reading]
-    Q -->|model| M[Strong model re-reads<br/>the whole board]
-    Q -->|effort| F[Same fast model re-reads<br/>at high effort]
-    Q -->|region| G[Strong model re-reads<br/>only the tagged cells<br/>from an enlarged crop]
-    G --> MERGE[Merge into the<br/>fast reading]
-```
+![Escalation flow: the initial Haiku read is kept, re-read by Opus, re-read by Haiku at high effort, or re-read by Opus only on the tagged cells and merged](docs/images/escalation.png)
 
-**Results so far**
+**Setup.** 52 boards with 402 events: 50 synthetic and 2 real. Haiku 5.5 at medium effort reads
+first and Opus 5.6 at medium effort is the strong tier. One read per board, $1.73 in total. Full
+report: [docs/evals/2026-12-22-tiers-extract_v2.md](docs/evals/2026-12-22-tiers-extract_v2.md).
 
-![Bar charts: extra cost per escalation, escalated boards fixed, and the cost of each strategy on one messy real board](docs/images/escalation_strategies.png)
+| Mode | Score | F1 | Cost per board | Escalated boards: F1 before → after | Boards better / same / worse | Extra cost per escalation |
+|---|---|---|---|---|---|---|
+| Haiku only | 0.881 | 0.966 | $0.0025 | - | - | - |
+| Haiku, then **model** (Opus) | **0.903** | 0.972 | $0.0094 | 0.939 → 0.990 | 4 / 1 / 0 | $0.0722 |
+| Haiku, then **effort** (Haiku high) | 0.876 | 0.964 | $0.0029 | 0.939 → 0.928 | 1 / 3 / 1 | $0.0040 |
+| Haiku, then **region** (Opus, tagged cells) | 0.881 | 0.966 | $0.0054 | 0.939 → 0.939 | 0 / 5 / 0 | $0.0299 |
+| Opus only | **0.948** | 0.985 | $0.0604 | - | - | - |
 
-| Mode (51 eval boards: 50 synthetic, 1 real; 4 escalate) | F1 | Cost per board | Escalated boards: F1 before → after | Extra cost per escalation |
+![Bar charts: extra cost per escalation, change in F1 on the escalated boards, and the cost of each strategy on one messy real board](docs/images/escalation_strategies.png)
+
+**On the real board alone** (`test_case_1`, 29 events, one read per mode). Haiku tagged 41% of its
+events, so every strategy escalated:
+
+| Mode on `test_case_1` | Correct / extra / missed | Score | F1 | Cost |
 |---|---|---|---|---|
-| Fast only (Haiku medium) | 0.966 | $0.0024 | - | - |
-| Two-tier, model (Opus) | 0.969 | $0.0069 | 0.900 → 0.950 | $0.0570 |
-| Two-tier, effort (Haiku high) | 0.969 | $0.0026 | 0.900 → 0.950 | $0.0025 |
-| Two-tier, region (Opus, tagged cells) | 0.966 | $0.0043 | 0.900 → 0.900 | $0.0247 |
+| Haiku only | 28 / 1 / 1 | 0.897 | 0.966 | $0.0076 |
+| Haiku, then model | 29 / 1 / 0 | 0.966 | 0.983 | $0.1931 |
+| Haiku, then effort | 26 / 2 / 3 | 0.724 | 0.912 | $0.0178 |
+| Haiku, then region | 28 / 1 / 1 | 0.897 | 0.966 | $0.0692 |
+| Opus only | 29 / 1 / 0 | 0.966 | 0.983 | $0.1854 |
 
-- **Effort escalation matched Opus** on that set, fixing the same wrong date for about
-  1/23 of the cost. Region escalation changed nothing there and cost ten times the effort
-  re-read.
-- **On a messy real board** (demo run, escalation forced), the Opus re-read cost $0.37, the
-  effort re-read $0.015 and the region re-read $0.086. The effort re-read cut the share of
-  tagged events from 45% to 25%; the Opus re-read *raised* it from 32% to 45%, being more
-  careful about what it was unsure of.
+**What it shows**
 
-**Still to run** on the real test case, with the tiers recommended by Experiment 1:
-
-| Strategy on `test_case_1` | Escalation rate | Score after | F1 after | Cost per board | Extra cost per escalation |
-|---|---|---|---|---|---|
-| Fast only (Haiku high) | - | _pending_ | _pending_ | _pending_ | - |
-| model (Sonnet medium) | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ |
-| effort (Haiku high → ?) | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ |
-| region (Sonnet medium) | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ |
-
-```bash
-uv run wbcal eval --dataset test_cases --repeat 3 \
-    --mode fast --mode tiered-model --mode tiered-effort --mode tiered-region \
-    --record --plots docs/evals/plots          # costs money: run from the eval-live workflow
-```
+- **Only the model re-read helped.** It improved 4 of the 5 boards that escalated and made none
+  worse, for about 7¢ per escalation. It stays the default strategy.
+- **More effort from the same model did not pay off.** An
+  [earlier run](docs/escalation.md#earlier-results-2026-12-12) on 51 boards had effort matching
+  Opus at 1/23 of the cost, but that rested on one fixed board out of four. Adding one more real
+  board reversed it.
+- **Region re-reads changed no scores,** at 7 times the cost of an effort re-read.
+- **Only 5 of 52 boards escalated,** so the gaps between strategies are small. Effort and Haiku
+  alone differ by one event out of 402.
 
 ### Experiment 3: computer vision before the model
 
@@ -218,13 +231,18 @@ Computer vision does two jobs here: decide *when* a read is worth paying for, an
 easier to read.
 
 **Change detection saves calls.** The detector compares each frame with the last board that was
-read, ignores anything moving or blocking the board, and fires only after 15 s of stillness. In
-the demo take below, someone adds a sticky note: 0.08% of the frame changes and exactly
-one read is sent. `wbcal tune` picks a sensitivity from scripted scenarios (missed edits against
-wasted calls); see [docs/vision.md](docs/vision.md) and
+read, ignores anything moving or blocking the board, and fires only after 15 s of stillness. On
+the recorded takes, adding a sticky note sends one read and walking past sends none.
+
+Real camera footage showed one weakness: the webcam refocused after the person stepped away, the
+picture shifted by about 1.4 px, and every grid line looked like an edit. Lining the frames up
+first (OpenCV `findTransformECC`) cut the changed area from 15.3% to 0.6% of the board, which is
+just the note ([ADR 0013](docs/adr/0013-align-before-comparing.md)).
+
+`wbcal tune` picks a sensitivity from scripted scenarios (missed edits against wasted calls); see [docs/vision.md](docs/vision.md) and
 [ADR 0005](docs/adr/0005-change-detection-measure.md).
 
-![Before and after crops of the board, the changed pixels, and the detector's motion and change curves over the take](docs/images/change_detection.jpg)
+![Four views of the board: before, after the sticky note, changed pixels with frames compared as they are (every grid line lights up), and with frames lined up first (only the note)](docs/images/change_detection.jpg)
 
 **Image filters for the fast tier.** Optional, off by default: background flattening, white
 balance, local contrast, gamma, saturation and sharpening, never removing colour (a different
@@ -234,20 +252,18 @@ reading with Haiku and keeps the one with the fewest missed and invented events
 
 ![The same board cells as captured and after example filters: faint marker becomes darker against a flatter white background](docs/images/image_filters.jpg)
 
-| Fast tier on `test_case_1` | Score | F1 | Tagged events | Cost per board |
-|---|---|---|---|---|
-| Haiku high, no filters | 0.805 | 0.941 | _pending_ | $0.0114 |
-| Haiku high, tuned filters | _pending_ | _pending_ | _pending_ | _pending_ |
-| Haiku high, hand-picked corners vs full frame | _pending_ | _pending_ | _pending_ | _pending_ |
+How much the filters improve accuracy has not been measured yet, which is why they are off by
+default.
 
 ### Limitations and next steps
 
-- One real board is the main limit on every result above. Next is a held-out set of 30+ real
-  photos with confidence intervals, then the escalation and filter runs on it.
-- Read-to-read noise is real: the same model and effort can differ by a few events between reads,
-  which shows up as churn in the calendar. Voting or a stability check across reads is on the
-  list.
-- Every recommendation is re-checked by an eval report before a default changes.
+- **Few real boards.** 50 of the 52 eval boards are synthetic. The next step is a held-out set of
+  30 or more real photos with confidence intervals.
+- **Read-to-read noise.** The same model and effort can differ by a few events between reads, which
+  shows up as churn in the calendar. Voting or a stability check across reads would help.
+- **Not measured yet:** image filters on against off, and a week of unattended running on the Pi
+  (`wbcal report` collects those numbers).
+- A default changes only when an eval report supports it.
 
 ## Engineering
 
@@ -258,14 +274,14 @@ reading with Haiku and keeps the one with the fewest missed and invented events
 | Orchestration | LangGraph state graph with SQLite checkpoints and crash recovery ([`pipeline/`](src/wbcal/pipeline), [ADR 0007](docs/adr/0007-pipeline-graph-and-calendar-mcp.md)) |
 | Tools for agents | An MCP server for calendar operations, also usable from Claude Desktop or Claude Code ([setup](docs/setup/mcp.md)) |
 | Calendar | Google Calendar API with least-privilege OAuth and event ownership tags ([ADR 0003](docs/adr/0003-least-privilege-calendar-access.md), [ADR 0004](docs/adr/0004-event-identity-and-edit-tracking.md)) |
-| Evaluation | Eval harness over 50 synthetic boards and owner-confirmed real boards; recorded responses replay for free in CI; model × effort grid and escalation comparisons from manual workflows ([`evals/`](src/wbcal/evals), [docs/evals](docs/evals)) |
+| Evaluation | Eval harness over 50 synthetic and 2 real boards; recorded responses replay for free in CI; model × effort grid and escalation comparisons from manual workflows ([`evals/`](src/wbcal/evals), [docs/evals](docs/evals)) |
 | Edge deployment | Raspberry Pi with USB or Pi camera, systemd service with watchdog, multi-arch Docker image ([setup](docs/setup/raspberry-pi.md), [ADR 0009](docs/adr/0009-raspberry-pi-deployment.md)) |
 | Observability | `structlog` with a run id; tokens and dollars logged for every Claude call; monthly budget ledger |
 | Tooling | uv, ruff, mypy `--strict`, pytest + hypothesis, pre-commit, detect-secrets, GitHub Actions |
 
 **Testing and CI**
 
-- **763 tests, 93% branch coverage, about 50 s, fully offline.** The default run never calls
+- **771 tests, 93% branch coverage, about a minute, fully offline.** The default run never calls
   Claude or Google: every external dependency (`FrameSource`, `Extractor`, `CalendarBackend`) is
   a protocol with a fake, so the whole pipeline runs on a laptop with no hardware or network.
 - **CI on every push:** lint, format, `mypy --strict` and a secrets scan, then tests on Linux
@@ -275,7 +291,7 @@ reading with Haiku and keeps the one with the fewest missed and invented events
 - **Simulation first:** synthetic boards and scripted camera scenarios (`wbcal synth`,
   `wbcal simulate`) exercise change detection and the diff engine end to end.
 
-**Design decisions** are written down as [12 architecture decision records](docs/adr/), and the
+**Design decisions** are written down as [13 architecture decision records](docs/adr/), and the
 product rules as a [behaviour spec](docs/spec.md) that code is checked against.
 
 ## Quick start
@@ -325,12 +341,6 @@ the alternative.
 .venv/bin/wbcal report --days 7                # per-day FPS, CPU, memory, calls and cost
 ```
 
-Measured over a week of unattended running:
-
-| Detector FPS | CPU (% of one core) | Memory | Claude calls/day | Cost/day | Missed / phantom edits |
-|---:|---:|---:|---:|---:|---:|
-| _pending_ | _pending_ | _pending_ | _pending_ | _pending_ | _pending_ |
-
 ## Docs
 
 - [Behaviour spec](docs/spec.md) and [implementation plan](docs/implementation-plan.md)
@@ -340,11 +350,13 @@ Measured over a week of unattended running:
 - [Image filters](docs/image-filters.md)
 - [Eval reports](docs/evals/) and [test cases](test_cases/)
 - [Recording the demo video](docs/demo-video.md) (`wbcal demo`)
+- [Changelog](CHANGELOG.md)
 - [Tooling research](docs/research/tooling.md) and [architecture decisions](docs/adr/)
 - [Working rules](CLAUDE.md) and [contributing](CONTRIBUTING.md)
 
-The figures in this README are drawn by [`scripts/readme_figures.py`](scripts/readme_figures.py)
-from the eval reports and a `wbcal demo` run.
+The charts and photo figures in this README are drawn by
+[`scripts/readme_figures.py`](scripts/readme_figures.py) from the eval reports and a `wbcal demo`
+run. The diagrams and the animation come from the demo video.
 
 ## License
 

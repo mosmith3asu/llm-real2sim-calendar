@@ -1,6 +1,6 @@
 # 0012: Hand-picked board corners through a one-shot web page
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-13
 
 ## Context

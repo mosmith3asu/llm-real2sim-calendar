@@ -1,6 +1,6 @@
 [project]
 name = "wbcal"
-version = "0.1.0"
+version = "1.0.0"
 description = "Keep Google Calendar in sync with a hand-drawn whiteboard calendar, read by Claude."
 readme = "README.md"
 license = "MIT"
@@ -8,6 +8,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "mosmith3asu" }]
 requires-python = ">=3.12"
 classifiers = [
+    "Development Status :: 4 - Beta",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -35,6 +36,11 @@ dependencies = [
     "typer>=0.29.3",
     "tzdata>=2026.6 ; sys_platform == 'win32'",
 ]
+
+[project.urls]
+Homepage = "https://github.com/mosmith3asu/llm-real2sim-calendar"
+Changelog = "https://github.com/mosmith3asu/llm-real2sim-calendar/blob/main/CHANGELOG.md"
+"Demo video" = "https://youtu.be/8EWYM9dkxX8"
 
 [project.scripts]
 wbcal = "wbcal.cli:app"

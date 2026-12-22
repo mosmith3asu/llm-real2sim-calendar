@@ -12,7 +12,10 @@ is the same for every strategy. *What the escalation does* is the strategy, set 
 | Effort | `effort` | The fast model re-reads the whole board at `WBCAL_EFFORT_ESCALATED` (default `high`, fast tier reads at `medium`). Its reading replaces the fast one in full. | `boosted` |
 | Region | `region` | The strong model re-reads only the cells that hold tagged items, given the fast reading's checked grid. Code swaps the fast reading's items in those cells for the re-read ones and keeps the rest. | `region` |
 
-`model` is the original behaviour and stays the default, so nothing changes until you opt in.
+`model` is the original behaviour and stays the default, so nothing changes until you opt in. It
+is also the only strategy that improved accuracy in the [latest results](#results-2026-12-22).
+
+![Escalation flow for the three strategies](images/escalation.png)
 
 ## Region escalation in detail
 
@@ -75,7 +78,27 @@ escalation per strategy. For a single photo, `wbcal extract <photo> --mode tiere
 --escalate-above 0 --save DIR` forces a strategy, `wbcal overlay ... --region` draws the cells
 and crop it re-read, and `wbcal plot-cost` charts what each saved reading cost.
 
-## First results (2026-12-12)
+## Results (2026-12-22)
+
+`eval-live` run 50983787319 (extract_v2, 52 boards with 402 events, Haiku 5.5 medium first, Opus
+5.6 medium as the strong tier, the same 5 boards escalate in every mode). Full report:
+[evals/2026-12-22-tiers-extract_v2.md](evals/2026-12-22-tiers-extract_v2.md).
+
+| Mode | Score | F1 | Cost per board | Escalated boards: F1 before -> after | Better / same / worse | Extra cost per escalation |
+| --- | --- | --- | --- | --- | --- | --- |
+| Fast only | 0.881 | 0.966 | $0.0025 | - | - | - |
+| Two-tier, model escalation | 0.903 | 0.972 | $0.0094 | 0.939 -> 0.990 | 4 / 1 / 0 | $0.0722 |
+| Two-tier, effort escalation | 0.876 | 0.964 | $0.0029 | 0.939 -> 0.928 | 1 / 3 / 1 | $0.0040 |
+| Two-tier, region escalation | 0.881 | 0.966 | $0.0054 | 0.939 -> 0.939 | 0 / 5 / 0 | $0.0299 |
+| Strong only | 0.948 | 0.985 | $0.0604 | - | - | - |
+
+Only the model re-read helped, so it stays the default. Five escalated boards is still a small
+sample.
+
+## Earlier results (2026-12-12)
+
+These used Opus 5.5 at high effort and did not include `test_case_1`. The run above did not
+confirm the effort result.
 
 `eval-live` run 49004273503 (extract_v2, 51 boards, the same 4 boards escalate in every mode,
 $0.11 paid; the fast reads were replayed from run 47978855497):
@@ -90,7 +113,7 @@ $0.11 paid; the fast reads were replayed from run 47978855497):
 Effort escalation fixed the same board Opus fixed (`board_045`, a wrong date) for about 1/23 of
 the cost. Region escalation changed no score on these boards (`board_045` kept its wrong date)
 and cost about ten times the effort re-read. Four escalated boards is a
-small sample; the default stays `model` until a larger eval set (research roadmap E0) agrees.
+small sample, so the default stayed `model`.
 
 From the GitHub Actions tab, the `eval-live` workflow takes the same modes, for example
 `fast tiered-model tiered-effort tiered-region`, and its `reuse_run` input replays an earlier

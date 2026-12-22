@@ -1,5 +1,7 @@
 # Recording the technical demo video
 
+The finished two-minute video, made from this material: <https://youtu.be/8EWYM9dkxX8>
+
 `wbcal demo` collects everything the demo video needs in one guided run: camera takes of each
 board edit, the change detector's debug video and chart, what was sent to Claude and what came
 back, the reading drawn on the photo, the fast and strong tiers side by side, the calendar

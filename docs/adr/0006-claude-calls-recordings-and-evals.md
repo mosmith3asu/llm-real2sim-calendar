@@ -1,6 +1,6 @@
 # 0006: How Claude is called, recorded and evaluated
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-07
 
 ## Context

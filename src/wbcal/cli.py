@@ -704,6 +704,7 @@ def eval_(
     store = FixtureStore(fixtures / config.prompt_version)
     run_id = bind_run_id()
     ledger = None
+    batch_usd = 0.0
     transport: Transport = ReplayTransport(store)
     if client is not None:
         ledger = BudgetLedger(
@@ -711,8 +712,8 @@ def eval_(
         )
         transport = RecordingTransport(SDKTransport(client), store, overwrite=rerecord)
         if batch:
-            _record_first_reads(
-                cases, modes, config, store, client, ledger, run_id, strong_every, filters
+            batch_usd = _record_first_reads(
+                cases, modes, config, store, client, ledger, run_id, strong_every, max_cost, filters
             )
 
     run = run_eval(
@@ -728,6 +729,7 @@ def eval_(
         live=record,
         run_id=run_id,
         filters=filters,
+        batch_usd=batch_usd,
     )
     text = render_report(run, details=details)
     typer.echo(text)
@@ -1016,8 +1018,10 @@ def _record_first_reads(
     ledger: BudgetLedger,
     run_id: str,
     strong_every: int,
+    max_cost: float,
     filters: ImageFilters | None = None,
-) -> None:
+) -> float:
+    """Batch the first reads within ``max_cost`` dollars; return what they cost."""
     from wbcal.evals.batch import record_batch
     from wbcal.evals.runner import default_strong_subset
     from wbcal.extract import Tier, TierMode
@@ -1048,9 +1052,14 @@ def _record_first_reads(
                     thinking_display=config.thinking_display,
                 )
             )
-    typer.echo(f"Submitting up to {len(requests)} first reads as a Message Batch...")
-    count = record_batch(requests, client, store, ledger=ledger, run_id=run_id)
-    typer.echo(f"Recorded {count} batched responses.")
+    typer.echo(f"Submitting up to {len(requests)} first reads as Message Batches...")
+    outcome = record_batch(
+        requests, client, store, ledger=ledger, run_id=run_id, max_cost_usd=max_cost
+    )
+    typer.echo(f"Recorded {outcome.recorded} batched responses for ${outcome.cost_usd:.4f}.")
+    if outcome.skipped:
+        typer.echo(f"Skipped {outcome.skipped} first reads: they might cross the cost cap.")
+    return outcome.cost_usd
 
 
 # ---------------------------------------------------------------- Phase 4: the pipeline

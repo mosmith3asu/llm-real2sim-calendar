@@ -10,7 +10,9 @@ person walking past, someone standing in front while writing, or a lighting chan
 3. Occlusion: a large, solid, dark blob that isn't on the reference (a person) blocks firing.
 4. Change: compare to the last frame that was *sent to Claude*. Changed pixels above
    ``pixel_threshold``, cleaned with a morphological open, then grown into regions; the
-   changed area is the share of the board those regions cover.
+   changed area is the share of the board those regions cover. When a still frame looks
+   changed, the last-read frame is first lined up with it: a camera that refocuses moves the
+   picture by a pixel or two, which would otherwise light up every grid line (ADR 0013).
 5. Fire when the scene has been still for ``stable_seconds`` and the changed area is at least
    ``min_changed_area``. The first stable frame fires too (reason ``initial``), so the app
    reads the board once at start-up.
@@ -35,6 +37,10 @@ WORK_WIDTH = 640
 """Boards are compared at this width, whatever the camera resolution."""
 WHITE_LEVEL = 200.0
 """A clean board's brightness after lighting normalization."""
+MAX_ALIGN_SHIFT = 0.01
+"""Largest corner movement (share of the board width) that counts as camera drift. A bigger one
+means the alignment latched on to something else, or the camera was moved, so it isn't used."""
+_ALIGN_CRITERIA = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 50, 1e-5)
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +182,42 @@ def _changed(
     )
 
 
+def align_reference(
+    reference: npt.NDArray[np.uint8], current: npt.NDArray[np.uint8]
+) -> npt.NDArray[np.uint8] | None:
+    """``reference`` warped by the small camera drift since it was taken, to sit on ``current``.
+
+    ``None`` when no small drift explains the difference (see :data:`MAX_ALIGN_SHIFT`). Only the
+    whole picture is moved, so writing that was added, erased or moved still shows up.
+    """
+    h, w = current.shape[:2]
+    # The search runs at half size: 4x less work on a Pi, and still accurate to well under 1 px.
+    size = (w // 2, h // 2)
+    small_current = cv2.resize(current, size, interpolation=cv2.INTER_AREA)
+    small_reference = cv2.resize(reference, size, interpolation=cv2.INTER_AREA)
+    try:
+        _, found = cv2.findTransformECC(
+            small_current,
+            small_reference,
+            np.eye(3, dtype=np.float32),
+            cv2.MOTION_HOMOGRAPHY,
+            _ALIGN_CRITERIA,
+        )
+    except cv2.error:  # raised when the two images don't correlate
+        return None
+    up = np.diag([w / size[0], h / size[1], 1.0])
+    warp = np.asarray(up @ found @ np.linalg.inv(up), dtype=np.float32)
+    corners = np.array([[[0, 0], [w, 0], [w, h], [0, h]]], dtype=np.float32)
+    shift = float(np.abs(cv2.perspectiveTransform(corners, warp) - corners).max())
+    if not shift <= MAX_ALIGN_SHIFT * w:  # also rejects NaN
+        return None
+    flags = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
+    aligned = cv2.warpPerspective(
+        reference, warp, (w, h), flags=flags, borderMode=cv2.BORDER_REPLICATE
+    )
+    return np.asarray(aligned, dtype=np.uint8)
+
+
 def _dark_blobs(norm: npt.NDArray[np.uint8]) -> npt.NDArray[np.uint8]:
     """Solid dark areas wider than a marker stroke (a person, not writing or a sticky note)."""
     _, dark = cv2.threshold(norm, int(WHITE_LEVEL * 0.3), 255, cv2.THRESH_BINARY_INV)
@@ -229,6 +271,14 @@ class ChangeDetector:
             self._grow = np.asarray(kernel, dtype=np.uint8)
         return self._grow
 
+    def _change(
+        self, norm: npt.NDArray[np.uint8], reference: npt.NDArray[np.uint8]
+    ) -> tuple[npt.NDArray[np.uint8], float]:
+        """The grown change mask against ``reference`` and the share of the board it covers."""
+        raw = _changed(norm, reference, self.params.pixel_threshold)
+        mask = np.asarray(cv2.dilate(raw, self._grow_kernel()), dtype=np.uint8)
+        return mask, float(np.count_nonzero(mask)) / float(norm.size)
+
     def update(self, frame: Frame) -> Decision:
         """Process one frame and return the decision for it."""
         p = self.params
@@ -258,9 +308,14 @@ class ChangeDetector:
             mask = np.full(norm.shape, 255, dtype=np.uint8)
             changed_area = 1.0
         else:
-            raw = _changed(norm, self._reference, p.pixel_threshold)
-            mask = np.asarray(cv2.dilate(raw, grow), dtype=np.uint8)
-            changed_area = float(np.count_nonzero(mask)) / total
+            mask, changed_area = self._change(norm, self._reference)
+            still = motion_area <= p.motion_area and occluded_area <= p.occlusion_area
+            if still and changed_area >= p.min_changed_area:
+                aligned = align_reference(self._reference, norm)
+                if aligned is not None:
+                    aligned_mask, aligned_area = self._change(norm, aligned)
+                    if aligned_area < changed_area:
+                        mask, changed_area = aligned_mask, aligned_area
 
         if motion_area > p.motion_area:
             reason = Reason.MOTION

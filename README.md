@@ -12,13 +12,10 @@ later. No markers, templates or special layout on the board.
 ![mypy strict](https://img.shields.io/badge/mypy-strict-blue)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
+https://github.com/user-attachments/assets/4fb22655-dcd3-4fc8-aea9-23db1f00d993
+
 <p align="center">
-  <a href="https://youtu.be/8EWYM9dkxX8">
-    <img src="docs/images/video_thumbnail.jpg" width="640"
-         alt="Watch the two-minute demo video on YouTube: a whiteboard calendar synced to Google Calendar">
-  </a>
-  <br>
-  <b><a href="https://youtu.be/8EWYM9dkxX8">Watch the 2-minute demo</a></b>
+  <b>Two-minute demo</b> · also <a href="https://youtu.be/8EWYM9dkxX8">on YouTube</a>
 </p>
 
 Two clips from it, real takes on the Pi, sped up. First, a sticky note goes up and exactly one

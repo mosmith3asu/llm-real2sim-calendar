@@ -1,6 +1,6 @@
 # 0011: Escalation strategies (model, effort, region)
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-12
 
 ## Context

@@ -4,6 +4,16 @@
 `<date>-<model>-<prompt>.md`. Reports are the evidence for model, threshold and prompt changes
 (CLAUDE.md: change models or thresholds only with an eval report that supports the change).
 
+## Reports
+
+| Report | What it compares |
+|---|---|
+| [2026-12-22 tiers](2026-12-22-tiers-extract_v2.md) | Current: Haiku alone, Opus 5.6 alone and the three escalation strategies, 52 boards |
+| [2026-12-19 grid](2026-12-19-grid-no-escalation-test_case_1.md) | 3 models x 3 efforts on the real board, no escalation, 3 reads each |
+| [2026-12-18 grid](2026-12-18-grid-test_case_1.md) | The same grid with escalation on, 1 read each |
+| [2026-12-08 tiers, v2](2026-12-08-tiers-extract_v2.md) | Prompt v2 with Opus 5.5, 51 boards; the recordings CI replays |
+| [2026-12-08 tiers, v1](2026-12-08-tiers-extract_v1.md) | Prompt v1, the first live run |
+
 ## Boards
 
 | Set | Where | Truth |
@@ -35,18 +45,18 @@ monthly ledger as the live loop (`WBCAL_MONTHLY_BUDGET_USD`, default $10), and `
 (default $3) stops a single run early. Batched first reads go out 20 at a time and count toward
 the same cap.
 
-### Expected cost of a full run
+### Cost of a full run
 
-Rough figures from the pricing table in `src/wbcal/budget.py`, before the first measured run:
+Measured per board at standard prices (reports of 2026-12-08 and 2026-12-22):
 
-| Mode | Boards | Per board | Total |
-|---|---|---|---|
-| Fast only (Haiku 5.5, medium) | 51 | ~$0.005 | ~$0.25 |
-| Strong only (Opus 5.5, high) | 11 (real + every 5th synthetic) | ~$0.15-0.30 | ~$2-3 |
-| Two-tier | 51 | reuses both, plus escalations | escalation rate x ~$0.2 |
+| Mode | Per board |
+|---|---|
+| Fast only (Haiku 5.5, medium) | $0.0025 |
+| Strong only (Opus 5.6, medium) | $0.060 |
+| Strong only (Opus 5.5, high) | $0.087 (11 boards) |
+| Two-tier, model escalation | $0.007-0.009 |
 
-`--batch` halves the first reads. The first report will replace these estimates with measured
-numbers.
+`--batch` halves the first reads. All five modes over 52 boards cost $1.73 on 2026-12-22.
 
 ## Model x effort grid
 

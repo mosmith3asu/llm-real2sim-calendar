@@ -281,7 +281,7 @@ def test_cli_demo_architecture_only(
     )
     assert result.exit_code == 0, result.output
     index = (out / "README.md").read_text()
-    assert "01-architecture/readme_diagram_1.mmd" in index
+    assert "01-architecture/extraction_diagram_1.mmd" in index
     adrs = (out / "01-architecture" / "adrs.txt").read_text()
     assert adrs.startswith("0001-llm-reads-code-decides.md: ")
     assert "template" not in adrs

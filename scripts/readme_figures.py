@@ -4,12 +4,16 @@
 Run from the repository root (matplotlib is not a project dependency, so ``--with`` adds it):
 
     uv run --with matplotlib python scripts/readme_figures.py \
-        --demo demo_materials/20261218-1428 --calendar calendar_screenshot.png
+        --demo demo_materials/20261221-1621 --env-file .env --calendar calendar_screenshot.png
 
-``--demo`` is a folder made by ``wbcal demo`` (with its ``takes/`` frames), and
-``--calendar`` a screenshot of the synced Google Calendar month view. The charts only need the
-numbers below, so ``--only charts`` redraws them without either. Every number comes from an eval
-report in docs/evals/ or docs/escalation.md; the source is named next to it.
+``--demo`` is a folder made by ``wbcal demo`` (with its ``takes/`` frames), ``--env-file`` the
+settings it was recorded with (the board corners matter), and ``--calendar`` a screenshot of the
+synced Google Calendar month view. Leave out ``--calendar`` to keep the current hero image. The
+charts only need the numbers below, so ``--only charts`` redraws them without any of these. Every
+number comes from an eval report in docs/evals/ or a demo run; the source is named next to it.
+
+The diagrams (overview, reading_check, contract, escalation) and demo.webp are stills and clips
+from the demo video, not drawn here.
 """
 
 from __future__ import annotations
@@ -27,7 +31,18 @@ from matplotlib import font_manager
 from matplotlib.colors import LinearSegmentedColormap, LogNorm
 from PIL import Image, ImageDraw, ImageFont
 
+from wbcal.config import Settings
+from wbcal.vision.board import resolve_region
+from wbcal.vision.detector import (
+    ChangeDetector,
+    Decision,
+    Reason,
+    align_reference,
+    normalize_board,
+    params_from_settings,
+)
 from wbcal.vision.filters import ImageFilters, apply_filters
+from wbcal.vision.frames import Frame
 
 OUT = Path("docs/images")
 TEST_CASE = Path("test_cases/test_case_1/test_case_1.jpg")
@@ -309,34 +324,80 @@ def _grid_axes(ax: plt.Axes) -> None:
     ax.tick_params(which="minor", length=0)
 
 
+# docs/evals/2026-12-22-tiers-extract_v2.md (eval-live run 50983787319): 52 boards, 402 events,
+# Haiku 5.5 medium fast, Opus 5.6 medium strong. Name, detail, cost per board, Score, colour,
+# label offset in points and its alignment.
+EVAL_MODES = [
+    ("Haiku only", "medium effort", 0.0025, 0.881, INK_2, (-8, 12), "right"),
+    ("Effort escalation", "Haiku again, high effort", 0.0029, 0.876, ORANGE, (4, -34), "left"),
+    ("Region escalation", "Opus on the tagged cells", 0.0054, 0.881, AQUA, (12, -8), "left"),
+    ("Model escalation", "Opus re-reads the board", 0.0094, 0.903, BLUE, (-8, 14), "right"),
+    ("Opus only", "medium effort", 0.0604, 0.948, INK, (-14, -4), "right"),
+]
+
+
+def modes_chart() -> None:
+    fig, ax = plt.subplots(figsize=(8.4, 4.4))
+    front = [m for m in EVAL_MODES if m[0] in ("Haiku only", "Model escalation", "Opus only")]
+    ax.plot([m[2] for m in front], [m[3] for m in front], color="#c4c4c4", lw=2, zorder=1)
+    for name, detail, cost, value, color, offset, align in EVAL_MODES:
+        ax.scatter(cost, value, s=110, color=color, edgecolor="white", linewidth=1.5, zorder=3)
+        ax.annotate(
+            f"{name}\n{value:.3f} · {cost * 100:.2f}¢ · {detail}",
+            (cost, value),
+            xytext=offset,
+            textcoords="offset points",
+            ha=align,
+            fontsize=9,
+            color=INK,
+        )
+    ax.set_xscale("log")
+    ax.set_xlim(0.0006, 0.1)
+    ax.set_ylim(0.86, 0.96)
+    ax.set_xlabel("cost per board (log scale)")
+    ax.set_ylabel("Score")
+    ax.xaxis.set_major_formatter(mpl.ticker.FuncFormatter(lambda v, _: f"{v * 100:g}¢"))
+    ax.grid(True, color=GRID, lw=0.8)
+    ax.set_title("Accuracy against cost, 52 boards", loc="left", fontsize=12, fontweight="bold")
+    fig.text(
+        0.0,
+        -0.03,
+        "Haiku 5.5 and Opus 5.6, medium effort. Grey line: nothing is both cheaper and better.",
+        fontsize=8,
+        color=INK_2,
+    )
+    fig.savefig(OUT / "eval_cost_vs_score.png")
+    plt.close(fig)
+
+
 def escalation_chart() -> None:
     names = [
         "model\n(Opus re-reads all)",
         "effort\n(Haiku re-reads at high)",
         "region\n(Opus re-reads tagged cells)",
     ]
-    # docs/escalation.md, eval-live run 49004273503 (50 synthetic + 1 real board, 4 escalate).
-    extra = [0.0570, 0.0025, 0.0247]
-    fixed = [1, 1, 0]
-    # Demo run 20261218-1428, segment 5: one messy real board, escalation forced.
-    demo_cost = [0.368, 0.0152, 0.0855]
+    # Same report, "Escalation strategies" table: the 5 boards that escalated.
+    extra = [0.0722, 0.0040, 0.0299]
+    f1_change = [0.990 - 0.939, 0.928 - 0.939, 0.0]
+    # Demo run 20261221-1848, segment 5: one messy real board, escalation forced.
+    demo_cost = [0.185, 0.019, 0.086]
     fig, axes = plt.subplots(1, 3, figsize=(12, 3.4), sharey=True)
     y = np.arange(3)[::-1]
     for ax, vals, title, fmt in (
-        (axes[0], extra, "Extra cost per escalation\n51 eval boards", "${:.4f}"),
-        (axes[1], fixed, "Escalated boards fixed (of 4)\n51 eval boards", "{}"),
-        (axes[2], demo_cost, "Cost of the whole reading\none messy real board", "${:.3f}"),
+        (axes[0], extra, "Extra cost per escalation\n5 escalated boards", "${:.4f}"),
+        (axes[1], f1_change, "Change in F1 after the re-read\nsame 5 boards", "{:+.3f}"),
+        (axes[2], demo_cost, "Cost of both reads together\none messy real board", "${:.3f}"),
     ):
         ax.barh(y, vals, color=[BLUE, ORANGE, AQUA], height=0.55)
         for yy, v in zip(y, vals, strict=True):
-            ax.text(v, yy, "  " + fmt.format(v), va="center", fontsize=10, color=INK)
+            ax.text(max(v, 0), yy, "  " + fmt.format(v), va="center", fontsize=10, color=INK)
         ax.set_title(title, loc="left", fontsize=11, fontweight="bold")
         ax.set_xticks([])
         ax.spines["bottom"].set_visible(False)
-        ax.set_xlim(0, max(vals) * 1.45 if max(vals) else 1)
+        ax.set_xlim(min(0, *vals) * 1.1, max(vals) * 1.45)
+    axes[1].axvline(0, color=GRID, lw=1)
     axes[0].set_yticks(y, names)
     axes[0].tick_params(length=0)
-    axes[1].set_xlim(0, 4)
     fig.tight_layout()
     fig.savefig(OUT / "escalation_strategies.png")
     plt.close(fig)
@@ -366,19 +427,6 @@ def _cam(a: np.ndarray) -> Image.Image:
 def _arrow(d: ImageDraw.ImageDraw, x0: int, x1: int, y: int, color: str = INK_2) -> None:
     d.line([(x0, y), (x1 - 14, y)], fill=color, width=5)
     d.polygon([(x1, y), (x1 - 18, y - 11), (x1 - 18, y + 11)], fill=color)
-
-
-def _change_mask(before: np.ndarray, after: np.ndarray) -> tuple[np.ndarray, tuple[int, ...]]:
-    """Pixels that changed between two still frames, drawn on the after frame (red)."""
-    g = [cv2.GaussianBlur(cv2.cvtColor(x, cv2.COLOR_BGR2GRAY), (5, 5), 0) for x in (before, after)]
-    m = (cv2.absdiff(g[0], g[1]) > 25).astype(np.uint8)
-    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
-    out = (after * 0.45 + 255 * 0.55).astype(np.uint8)  # fade the unchanged board
-    out[m > 0] = (40, 40, 220)
-    ys, xs = np.nonzero(m)
-    box = (int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max()))
-    cv2.rectangle(out, (box[0] - 30, box[1] - 30), (box[2] + 30, box[3] + 30), (40, 40, 220), 6)
-    return out, box
 
 
 def _calendar_crop(path: Path) -> Image.Image:
@@ -427,27 +475,91 @@ def hero(calendar: Path) -> None:
     canvas.save(OUT / "hero.jpg", quality=85, optimize=True)
 
 
-def pipeline(demo: Path, calendar: Path) -> None:
-    take = demo / "takes" / "01-add"
-    frames = sorted(take.glob("*.jpg"))
-    before, after = cv2.imread(str(frames[0])), cv2.imread(str(frames[-1]))
-    walking = cv2.imread(str(frames[12]))  # someone adds a sticky note
-    mask, box = _change_mask(before, after)
-    extract = next((demo / "04-extraction" / "01-add").glob("*_extract"))
+@dataclass(frozen=True)
+class Take:
+    """One `wbcal demo` take, run through the real change detector."""
+
+    frames: list[Path]
+    decisions: list[Decision]
+    threshold: int
+    before: int  # last still frame before the edit
+    fired: int  # the frame whose read was sent for the edit
+
+
+def detect_take(folder: Path, env_file: Path) -> Take:
+    settings = Settings(_env_file=env_file)
+    frames = sorted(folder.glob("*.jpg"))
+    first = cv2.imread(str(frames[0]))
+    params = params_from_settings(settings)
+    detector = ChangeDetector(
+        params, resolve_region(first, settings.board_crop, settings.board_corners)
+    )
+    decisions = [
+        detector.update(Frame(image=cv2.imread(str(p)), timestamp=i * 0.5, index=i))
+        for i, p in enumerate(frames)
+    ]
+    fired = next(i for i, d in enumerate(decisions) if d.reason is Reason.CHANGE)
+    before = next(i for i, d in enumerate(decisions) if d.reason is Reason.INITIAL)
+    return Take(frames, decisions, params.pixel_threshold, before, fired)
+
+
+def _tint(board: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """The board faded, with the changed pixels in red."""
+    out = (board * 0.45 + 255 * 0.55).astype(np.uint8)
+    out[mask > 0] = (40, 40, 220)
+    return out
+
+
+def _calendar_panel(lines: list[str], w: int, h: int) -> Image.Image:
+    """Sunday to Wednesday of two December weeks, drawn from the run's saved calendar."""
+    im = Image.new("RGB", (w, h), "white")
+    d = ImageDraw.Draw(im)
+    cw, ch = w / 4, (h - 50) / 2
+    for c, name in enumerate(("SUN", "MON", "TUE", "WED")):
+        d.text((c * cw + 10, 14), name, font=_font(16), fill=INK_2)
+        for r in range(2):
+            x, y = c * cw, 50 + r * ch
+            d.rectangle((x, y, x + cw, y + ch), outline=GRID, width=2)
+            day = 20 + 7 * r + c
+            d.text((x + 10, y + 8), str(day), font=_font(18), fill=INK)
+            ty = y + 40
+            for line in lines:
+                if not line.startswith(f"2026-12-{day}"):
+                    continue
+                when, title = line.split("  ", 1)
+                clock = "" if "all day" in when else "3:30 PM\n"
+                text, words, cur = clock, title.strip().split(), ""
+                for word in words:
+                    if len(cur) + len(word) > 11:
+                        text += cur.strip() + "\n"
+                        cur = ""
+                    cur += word + " "
+                text += cur.strip()
+                n = text.count("\n") + 1
+                d.rounded_rectangle((x + 6, ty, x + cw - 6, ty + 14 + 22 * n), 6, fill="#ad1457")
+                d.multiline_text((x + 13, ty + 5), text, font=_font(16, "Medium"), fill="white")
+                ty += 22 + 22 * n
+    return im
+
+
+def pipeline(demo: Path, take: Take) -> None:
+    walking = cv2.imread(str(take.frames[41]))  # the note has just gone up
+    decision = take.decisions[take.fired]
+    extract = sorted((demo / "04-extraction" / "01-add").glob("*_extract"))[-1]
     sent = Image.open(extract / "sent_to_claude.jpg").convert("RGB")
     overlay = Image.open(extract / "overlay.png").convert("RGB")
     reading = json.loads((extract / "reading.json").read_text())
     dentist = next(e for e in reading["events"] if e["title"] == "Dentist")
+    after = (demo / "06-diff-sync" / "01-add" / "calendar_after.txt").read_text().splitlines()
 
     pw, ph = 520, 700
     title_h, cap_h = 70, 80
     panels: list[tuple[str, str, Image.Image]] = []
     panels.append(("1  Camera", "Pi webcam, 2 frames/s", _fit(_cam(walking), pw, ph)))
-    panels.append(
-        ("2  Change detection", "OpenCV: only the new note changed", _fit(_cam(mask), pw, ph))
-    )
+    mask = _bgr_to_pil(_tint(decision.board, decision.change_mask))
+    panels.append(("2  Change detection", "OpenCV: only the new note changed", _fit(mask, pw, ph)))
     panels.append(("3  Board crop", "Hand-picked corners, deskewed", _fit(sent, pw, ph)))
-    # Claude's reading: zoom on the Dec 20-26 week of the overlay, plus the JSON for the note.
+    # Claude's reading: zoom on the weeks around the note, plus the JSON for the note.
     ow, oh = overlay.size
     zoom = overlay.crop((0, int(oh * 0.58), int(ow * 0.42), int(oh * 0.86)))
     zoom = _fit(zoom, pw, 380)
@@ -458,29 +570,29 @@ def pipeline(demo: Path, calendar: Path) -> None:
     claude = Image.new("RGB", (pw, ph), "white")
     claude.paste(zoom, (0, 0))
     claude.paste(jpanel, (0, 380))
-    panels.append(("4  Claude reads", "Haiku 5.5 → WhiteboardReading, $0.007", claude))
+    panels.append(("4  Claude reads", "Haiku 5.5 → WhiteboardReading, $0.010", claude))
+    # From 06-diff-sync/01-add/run.txt of demo run 20261221-1621.
     plan = [
         ("ChangePlan (owned events only)", INK),
         ("", INK),
         ("+ create  Dec 22 15:30  Dentist", GREEN),
-        ("~ update  Dec 5  Prescott Tree", ORANGE),
-        ("- delete  Dec 13 Host the guys", RED),
-        ("+ create  Dec 13 Host the gals", GREEN),
+        ("+ create  Nov 26 Thanksgiving", GREEN),
+        ("~ update  Jan 2  EOY Party?", ORANGE),
+        ("- delete  Biltmore garden lights", RED),
+        ("+ create  Botanical Garden Lights", GREEN),
         ("  ...", INK_2),
         ("", INK),
-        ("7 create · 7 update · 4 delete", INK),
-        ("13 unchanged", INK),
+        ("12 create · 4 update · 5 delete", INK),
+        ("2 unchanged", INK),
         ("", INK),
         ("guards: mass delete? no", INK_2),
         ("        empty reading? no", INK_2),
     ]
     panels.append(
-        ("5  Diff engine", "Deterministic code, not the model", _text_panel(plan, pw, ph, size=21))
+        ("5  Diff engine", "Python decides, not the model", _text_panel(plan, pw, ph, size=21))
     )
-    cal = _calendar_crop(calendar)
-    cw, chh = cal.size
-    cal = cal.crop((0, int(chh * 0.6), int(cw * 2 / 7), chh))  # Dec 20-28, Sun-Mon
-    panels.append(("6  Google Calendar", "Tagged events on a calendar you pick", _fit(cal, pw, ph)))
+    cal = _calendar_panel(after, pw, ph)
+    panels.append(("6  Google Calendar", "Redrawn from the run's saved calendar", cal))
 
     gap = 70
     W = 3 * pw + 2 * gap
@@ -498,43 +610,32 @@ def pipeline(demo: Path, calendar: Path) -> None:
         d.text((x, y + title_h + ph + 14), cap, font=fc, fill=INK_2)
         if c < 2:
             _arrow(d, x + pw + 10, x + pw + gap - 10, y + title_h + ph // 2)
-    del box
     canvas = canvas.resize((W * 2 // 3, H * 2 // 3), Image.LANCZOS)
     canvas.save(OUT / "pipeline.jpg", quality=84, optimize=True)
 
 
-def change_detection(demo: Path) -> None:
-    take = demo / "takes" / "01-add"
-    frames = sorted(take.glob("*.jpg"))
-    before, after = cv2.imread(str(frames[0])), cv2.imread(str(frames[-1]))
-    mask, (x0, y0, x1, y1) = _change_mask(before, after)
-    pad = 260
-    crop = (
-        max(0, x0 - pad),
-        max(0, y0 - pad),
-        min(after.shape[1], x1 + pad),
-        min(after.shape[0], y1 + pad),
-    )
-    tiles = [_bgr_to_pil(a[crop[1] : crop[3], crop[0] : crop[2]]) for a in (before, after, mask)]
-    tiles = [_fit(t, 360, 360) for t in tiles]
-    chart = Image.open(demo / "03-change-detection" / "01-add" / "detector.png").convert("RGB")
-    chart = _fit(chart, 1150, 430)
-    canvas = Image.new("RGB", (1150, 60 + 360 + 50 + 450), "white")
+def change_detection(take: Take) -> None:
+    """The same edit measured without and with lining the frames up first (ADR 0013)."""
+    before, after = take.decisions[take.before].board, take.decisions[take.fired].board
+    reference, current = normalize_board(before), normalize_board(after)
+    aligned = align_reference(reference, current)
+    if aligned is None:
+        raise SystemExit("the frames could not be aligned")
+    tiles = [("Before", before), ("After", after)]
+    # Raw pixel differences; the detector also grows them a little before measuring the area.
+    for label, ref in (("Compared as they are", reference), ("Lined up first", aligned)):
+        raw = cv2.absdiff(current, ref) > take.threshold
+        clean = cv2.morphologyEx(raw.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+        tiles.append((label, _tint(after, clean)))
+    w = 380
+    h = round(w * before.shape[0] / before.shape[1])
+    canvas = Image.new("RGB", (4 * w + 3 * 24, h + 56), "white")
     d = ImageDraw.Draw(canvas)
-    f = _font(24, "SemiBold")
-    for k, (t, label) in enumerate(
-        zip(tiles, ["Before", "After (person gone)", "Changed pixels"], strict=True)
-    ):
-        x = k * 395
-        d.text((x, 18), label, font=f, fill=INK)
-        canvas.paste(t, (x, 60))
-    d.text(
-        (0, 440),
-        "Detector over the take: motion, wait for 15 s of stillness, then one read",
-        font=f,
-        fill=INK,
-    )
-    canvas.paste(chart, (0, 480))
+    for k, (label, tile) in enumerate(tiles):
+        x = k * (w + 24)
+        d.text((x, 12), label, font=_font(24, "SemiBold"), fill=INK)
+        small = cv2.resize(tile, (w, h), interpolation=cv2.INTER_AREA)
+        canvas.paste(_bgr_to_pil(small), (x, 56))
     canvas.save(OUT / "change_detection.jpg", quality=85, optimize=True)
 
 
@@ -554,175 +655,28 @@ def filters_figure() -> None:
     canvas.save(OUT / "image_filters.jpg", quality=85, optimize=True)
 
 
-def demo_gif(demo: Path) -> None:
-    """Board edit -> detector -> Claude -> plan -> calendar, about 25 s."""
-    take = demo / "takes" / "01-add"
-    frames = sorted(take.glob("*.jpg"))
-    csv = (demo / "03-change-detection" / "01-add" / "detector.csv").read_text().splitlines()[1:]
-    states = [row.split(",") for row in csv]
-    extract = next((demo / "04-extraction" / "01-add").glob("*_extract"))
-    overlay = Image.open(extract / "overlay.png").convert("RGB")
-    W, H = 640, 420
-    cam_w = 250
-    fb, fs, fm = _font(23, "SemiBold"), _font(16), _mono(16)
-    out: list[Image.Image] = []
-    durations: list[int] = []
-
-    def frame(
-        cam: Image.Image, title: str, lines: list[tuple[str, str]], right: Image.Image | None = None
-    ) -> Image.Image:
-        im = Image.new("RGB", (W, H), "white")
-        im.paste(_fit(cam, cam_w, H), (0, 0))
-        d = ImageDraw.Draw(im)
-        d.text((cam_w + 24, 18), title, font=fb, fill=INK)
-        y = 62
-        for text, color in lines:
-            d.text((cam_w + 24, y), text, font=fs, fill=color)
-            y += 24
-        if right is not None:
-            im.paste(_fit(right, W - cam_w - 24, H - y - 16), (cam_w + 12, y + 8))
-        return im
-
-    still_needed = 15.0
-    for k in [*range(0, 44, 3), 44, 47]:  # 0-24 s of the take, about 6x
-        t, reason, fire, _c, motion, _o, still = states[k]
-        cam = _cam(cv2.imread(str(frames[k])))
-        state = {
-            "motion": "someone at the board",
-            "settling": "board is still",
-            "initial": "still for 15 s: READ",
-            "no_change": "read sent",
-        }.get(reason, reason)
-        bar = min(float(still) / still_needed, 1.0)
-        im = frame(
-            cam,
-            "1. Watch the board",
-            [
-                (f"t = {float(t):4.1f} s   {state}", INK),
-                (f"motion {float(motion):.1f}% of board", INK_2),
-                (f"still for {float(still):.1f} s of {still_needed:.0f} s", INK_2),
-            ],
-        )
-        d = ImageDraw.Draw(im)
-        x0, y0 = cam_w + 24, 150
-        d.rounded_rectangle((x0, y0, x0 + 340, y0 + 16), 8, fill="#efefef")
-        if bar > 0:
-            d.rounded_rectangle(
-                (x0, y0, x0 + int(340 * bar), y0 + 16), 8, fill=GREEN if fire == "1" else BLUE
-            )
-        d.text((cam_w + 24, 190), "No Claude call while anyone moves.", font=fs, fill=INK_2)
-        d.text((cam_w + 24, 214), "One call per real edit.", font=fs, fill=INK_2)
-        out.append(im)
-        durations.append(330)
-    durations[-1] = 1200
-
-    last = _cam(cv2.imread(str(frames[-1])))
-    mask, _ = _change_mask(cv2.imread(str(frames[0])), cv2.imread(str(frames[-1])))
-    out.append(
-        frame(
-            _cam(mask),
-            "2. What changed",
-            [
-                ("One sticky note, 0.08% of the frame", INK),
-                ("Send the board crop to Claude", INK_2),
-            ],
-        )
-    )
-    durations.append(2200)
-    ow, oh = overlay.size
-    zoom = overlay.crop((0, int(oh * 0.675), int(ow * 0.62), int(oh * 0.775)))
-    out.append(
-        frame(
-            last,
-            "3. Claude reads the board",
-            [
-                ("Haiku 5.5, structured output", INK),
-                ("27 events · 50 s · $0.007", INK_2),
-            ],
-            zoom,
-        )
-    )
-    durations.append(3500)
-    plan = _text_panel(
-        [
-            ('{"title": "Dentist",', INK),
-            (' "start_date": "2026-12-22",', INK),
-            (' "start_time_text": "3:30pm",', INK),
-            (' "legibility": "clear"}', INK),
-            ("", INK),
-            ("+ create  Tue Dec 22  3:30-4:30 PM", GREEN),
-            ("          Dentist", GREEN),
-        ],
-        W - cam_w - 24,
-        230,
-        size=14,
-    )
-    out.append(
-        frame(
-            last,
-            "4. Code decides the change",
-            [
-                ("Diff against events wbcal owns", INK),
-                ("Guards: no mass delete, not empty", INK_2),
-            ],
-            plan,
-        )
-    )
-    durations.append(3500)
-    card = Image.new("RGB", (W - cam_w - 40, 170), "white")
-    d = ImageDraw.Draw(card)
-    d.rounded_rectangle((0, 10, card.width - 1, 150), 12, fill="#ad1457")
-    d.text((20, 30), "Dentist", font=_font(28, "SemiBold"), fill="white")
-    d.text((20, 72), "Tuesday, December 22", font=fs, fill="white")
-    d.text((20, 102), "3:30 - 4:30 PM · Whiteboard calendar", font=fs, fill="white")
-    out.append(
-        frame(
-            last,
-            "5. Google Calendar",
-            [
-                ("Created on the Whiteboard calendar", INK),
-                ("~1 min from marker to phone", INK_2),
-            ],
-            card,
-        )
-    )
-    durations.append(3500)
-    del fm
-
-    pal = [im.convert("P", palette=Image.ADAPTIVE, colors=64) for im in out]
-    pal[0].save(
-        OUT / "demo.gif",
-        save_all=True,
-        append_images=pal[1:],
-        duration=durations,
-        loop=0,
-        optimize=True,
-        disposal=1,
-    )
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--demo", type=Path, help="folder made by `wbcal demo`, with takes/")
     ap.add_argument("--calendar", type=Path, help="Google Calendar month-view screenshot")
-    ap.add_argument("--only", choices=["charts", "images", "gif"])
+    ap.add_argument("--env-file", type=Path, default=Path(".env"), help="settings of the run")
+    ap.add_argument("--only", choices=["charts", "images"])
     args = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     _style()
     if args.only in (None, "charts"):
         heatmaps()
+        modes_chart()
         escalation_chart()
         filters_figure()
     if args.only in (None, "images"):
-        if not (args.demo and args.calendar):
-            ap.error("images need --demo and --calendar")
-        hero(args.calendar)
-        pipeline(args.demo, args.calendar)
-        change_detection(args.demo)
-    if args.only in (None, "gif"):
         if not args.demo:
-            ap.error("the gif needs --demo")
-        demo_gif(args.demo)
+            ap.error("images need --demo")
+        if args.calendar:
+            hero(args.calendar)
+        take = detect_take(args.demo / "takes" / "01-add", args.env_file)
+        pipeline(args.demo, take)
+        change_detection(take)
 
 
 if __name__ == "__main__":

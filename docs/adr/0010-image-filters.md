@@ -1,6 +1,6 @@
 # 0010: Tuned image filters for the fast tier
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-11
 
 ## Context

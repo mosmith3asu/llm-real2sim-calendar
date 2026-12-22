@@ -1,6 +1,6 @@
 # 0009: Running on a Raspberry Pi: system Python venv, systemd watchdog, heartbeat and metrics
 
-- Status: proposed
+- Status: accepted
 - Date: 2026-12-09
 
 ## Context

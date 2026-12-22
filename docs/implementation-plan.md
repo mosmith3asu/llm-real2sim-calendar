@@ -41,7 +41,7 @@ Each box is an interface with at least two implementations: a real one and a vir
 | `FrameSource` | `PiCameraSource` (picamera2), `WebcamSource` (OpenCV) | `VideoFileSource`, `ImageSequenceSource`, `SyntheticSceneSource` |
 | `ChangeDetector` | `DiffChangeDetector` | same code, fed virtual frames |
 | `Extractor` | `ClaudeExtractor` | `RecordedExtractor` (replays fixtures), `GroundTruthExtractor` (returns a board's labelled truth) |
-| `CalendarBackend` | `GoogleCalendarBackend` | `InMemoryCalendarBackend`, `IcsFileBackend` (writes a `.ics` you can open) |
+| `CalendarBackend` | `GoogleCalendarBackend` | `InMemoryCalendarBackend` |
 
 ## 2. Extraction and the contract
 
@@ -243,13 +243,15 @@ Each phase ends in a PR with green CI and a short demo note in the PR descriptio
 ### Phase 7: Polish for the portfolio
 - README with a GIF of the board changing and the calendar updating, architecture diagram,
   eval table, cost per day, and "design decisions" linking the ADRs.
-- Tag `v1.0.0`, GitHub release, changelog.
+- Tag `v1.0.0`, GitHub release, [changelog](../CHANGELOG.md).
+- **Built (2026-12-22):** README with the demo video, figures and eval results. Still open from
+  Phase 6: the numbers from a week of unattended running.
 
 ## 6. Safety rails (every phase)
 
 - Never touch events without the `wbcal` tag, and only on the configured calendar.
 - Never act on a frame taken while the scene was still moving (someone in front of the board).
 - Mass deletes and empty readings need a second, agreeing reading before they are applied.
-- Keep a local history of readings and applied plans so any run can be reverted
-  (`wbcal history`, `wbcal revert <run-id>`).
+- Keep a local history of readings and applied plans (`wbcal status`, `wbcal report --readings`).
+  Reverting a run from that history was planned but not built.
 - `min_seconds_between_calls` and `max_calls_per_day` cap spend no matter what the detector does.
